@@ -1,0 +1,115 @@
+# Energy T-JEPA
+
+Baseline tối giản cho đề xuất *"From Centroids to Distributions: Replacing the Squared-Error
+Objective in Text JEPA"* ([Energy_T_JEPA.pdf](Energy_T_JEPA.pdf)).
+
+T-JEPA giữ nguyên (context encoder BERT-base, target encoder, predictor nhỏ, span masking),
+chỉ thay hai thứ:
+
+1. **Loss**: squared error → **energy score** (β = 1, K = 4 mẫu) — eq. (5), (8).
+   β = 2 chính là MSE (Remark 1), chạy được qua `--set loss.beta=2.0`.
+2. **Predictor có kênh nhiễu ε ~ N(0, I)** để phát ra một phân phối thay vì một điểm.
+
+Hai setting chống collapse (§4):
+
+| `--setting` | Target | Gradient qua target | Regularizer |
+|---|---|---|---|
+| `ema`    | EMA encoder (τ 0.996 → 1), trung bình top-8 layer đã layer-norm (data2vec) | không (stop-grad) | — |
+| `sigreg` | chính context encoder trên câu sạch (encoder dùng chung, kiểu LeJEPA) | có | `(1−λ)·ES + λ·SIGReg`, λ = 0.05 |
+
+## Cấu trúc
+
+```
+configs/default.yaml   toàn bộ hyper-parameter (chung cho 2 setting)
+prepare_data.py        ~3M câu tiếng Anh từ C4 → tokenize sẵn (.npy)
+data.py                dataset, length-grouped sampler, span-mask collator
+tjepa.py               EnergyTJEPA: encoders + NoisyPredictor + EMA
+energy_loss.py         energy_score(), sigreg()
+diagnostics.py         chẩn đoán collapse (eval mode, câu + mask + noise cố định)
+pretrain.py            stage 1 (+ gọi stage 2 mỗi 2 epoch)
+downstream.py          stage 2: freeze backbone, train head 5 epoch
+plot_diagnostics.py    vẽ các đường diagnostics / downstream theo thời gian
+```
+
+## Chạy
+
+```bash
+pip install -r requirements.txt
+
+# 0. dữ liệu: 3M câu train + 20k câu val (stream C4, ~vài chục phút)
+python prepare_data.py --out_dir data/c4_sentences
+
+# 1. kiểm tra batch size vừa GPU (worst case: mọi câu dài max_length=128)
+python pretrain.py --setting sigreg --probe_memory
+python pretrain.py --setting ema    --probe_memory
+
+# 2. stage 1 + stage 2 định kỳ (30 epoch, eval mỗi 2 epoch, head 5 epoch)
+python pretrain.py --setting ema
+python pretrain.py --setting sigreg
+python pretrain.py --setting ema --resume          # chạy tiếp từ runs/ema/last.pt
+
+# 3. vẽ
+python plot_diagnostics.py runs/ema runs/sigreg --out diagnostics.png
+```
+
+Đổi hyper-parameter mà không sửa file: `--set optim.batch_size=640 loss.beta=0.5 eval.head=mlp`.
+
+**Batch size**: mặc định 512 cho cả hai setting (giữ bằng nhau để so sánh công bằng).
+Setting `sigreg` tốn bộ nhớ hơn vì encoder chạy có gradient trên cả câu mask lẫn câu sạch
+(batch 2B). Theo ước lượng, 512 vừa với GPU 96GB ở worst case L = 128, nhưng hãy chạy
+`--probe_memory` trên máy thật trước để xác nhận rồi chỉnh lại nếu cần.
+
+### Stage 2 riêng lẻ
+
+```bash
+python downstream.py --ckpt runs/ema/backbone_ep030.pt --out results.jsonl
+```
+
+**Mức sàn = chance**: `chance_acc` là độ chính xác khi luôn đoán lớp phổ biến nhất trên tập test
+(≈ 1/C với task cân bằng). Giá trị này được log cạnh mọi kết quả và vẽ thành đường chấm trên plot.
+Không dùng BERT pretrained làm mốc so sánh vì quy mô dữ liệu pretrain khác nhau. Epoch 0 trong
+`downstream.jsonl` là backbone random-init của chính run đó.
+
+Task: **SST-2** (test = validation), **AG News**, **SNLI**. Feature lấy bằng mean-pool
+last layer của backbone đã freeze, cache một lần, sau đó train linear probe
+(`eval.head: mlp` nếu muốn dùng MLP) trong 5 epoch. Với SNLI, từng câu được encode riêng
+rồi ghép `[u, v, |u−v|, u·v]`, vì backbone chỉ được pretrain trên câu đơn.
+
+## Output (`runs/<setting>/`)
+
+| File | Nội dung |
+|---|---|
+| `logs/train.jsonl` | mỗi 50 step: `loss`, `energy_score`, `attraction`, `pair`, `disp_ratio`, `sigreg`, `pred_cos`, `target_std`, `grad_norm`, `lr`, `tau`, throughput |
+| `logs/diag.jsonl` | mỗi 1000 step (eval mode, 2048 câu val cố định): loss terms + collapse stats + `collapse_flag` |
+| `logs/val.jsonl` | cuối mỗi epoch: loss trên toàn bộ tập val (mask cố định) |
+| `logs/downstream.jsonl` | epoch 0 (random init), 2, 4, …, 30: train/test/chance acc từng task |
+| `backbone_epXXX.pt` | encoder dùng cho eval (EMA: target encoder) |
+| `last.pt` | checkpoint đầy đủ để `--resume` |
+
+### Đọc các collapse diagnostics
+
+Các thống kê được tính cho `target_tok` (không gian target mà predictor hồi quy tới),
+`backbone_tok` / `backbone_sent` (feature dùng cho downstream, mức token / câu) và
+`context_tok` (chỉ có ở `ema`):
+
+- `norm_rank` = effective rank / D (exp entropy của phổ covariance) và `pr`
+  (participation ratio): giảm mạnh nghĩa là **dimensional collapse**.
+- `std`: std theo từng chiều của embedding đã L2-normalize, nhân √D. Giá trị ≈ 1 là đẳng hướng,
+  → 0 là **complete collapse**.
+- `cos`: cosine trung bình giữa các cặp ngẫu nhiên, → 1 là collapse.
+- `disp_ratio` = E d(X,X′) / E d(X,z*): → 0 nghĩa là predictor **bỏ qua ε**
+  (quay về point predictor, rủi ro §6); ≈ 1 nghĩa là độ phân tán của mẫu đã calibrated.
+- `sigreg_stat`: mức độ Gaussian của marginal target (log cho cả 2 setting).
+- `collapse_flag`: bật khi một metric rank/std tụt xuống dưới 25% giá trị ở step 0. Đây chỉ là
+  heuristic; nên xem cả đường cong theo thời gian.
+
+## Ghi chú thiết kế
+
+- Khoảng cách trong energy score là RMS (‖u‖/√D). Phép scale dương này giữ nguyên
+  tính strictly proper, và làm loss không phụ thuộc vào D.
+- `predictor_dropout = 0` để ε là nguồn đa dạng duy nhất của các mẫu; nhờ vậy `disp_ratio`
+  đo đúng việc predictor có dùng ε hay không.
+- Masking: ~25% token thật của mỗi câu, chia thành các span không chồng nhau, độ dài span
+  ~ U[1, 5]; không bao giờ mask [CLS]/[SEP]/[PAD]. RNG được seed riêng cho từng worker.
+- Chưa có trong baseline này: MI proxy, MLM-oracle conditional variance, thang loss
+  (ℓ1, cosine, InfoNCE), cùng các task SQuAD/MTEB của §5.

@@ -1,0 +1,64 @@
+# Energy T-JEPA — shared config for both anti-collapse settings.
+# Choose the setting with:  python pretrain.py --setting ema|sigreg
+# Override any key with:    --set optim.batch_size=384 loss.beta=0.5
+
+seed: 0
+
+data:
+  data_dir: data/c4_sentences
+  tokenizer: bert-base-uncased
+  mask_ratio: 0.25          # fraction of real tokens masked, as spans
+  max_span_length: 5        # span length ~ U[1, 5]
+  num_workers: 8
+
+model:
+  max_length: 128           # BERT position embeddings (sentences, p99 ≪ 128)
+  predictor_dim: 384        # D/2 bottleneck
+  predictor_layers: 4
+  predictor_heads: 6
+  predictor_ffn_dim: 1536
+  noise_dim: 384            # ε ~ N(0, I) per token
+  predictor_dropout: 0.0    # ε is the only source of sample diversity
+  target_top_k: 8           # [ema] data2vec-style: average of top-8 normalized layers
+
+loss:
+  beta: 1.0                 # energy-score exponent, (0, 2); 2.0 = squared error
+  num_samples: 4            # K predictor samples per context
+  eps: 1.0e-6
+  sigreg_lambda: 0.05       # [sigreg] loss = (1-λ)·ES + λ·SIGReg
+  sigreg_slices: 256
+  sigreg_max_tokens: 8192   # tokens subsampled per step for SIGReg
+
+ema:
+  start: 0.996              # τ linearly 0.996 → 1.0
+  end: 1.0
+
+optim:
+  epochs: 30
+  batch_size: 512           # same for both settings; check with --probe_memory
+  lr: 2.0e-4
+  min_lr: 1.0e-6
+  weight_decay: 0.01
+  warmup_steps: 10000
+  grad_clip: 1.0
+  bf16: true
+
+logging:
+  log_every: 50             # train metrics → logs/train.jsonl
+  diag_every: 1000          # eval-mode collapse diagnostics → logs/diag.jsonl
+  diag_num_sentences: 2048  # fixed val sentences used for diagnostics
+  diag_batch_size: 256
+
+eval:
+  every_epochs: 2           # frozen-backbone downstream eval → logs/downstream.jsonl
+  at_start: true            # also evaluate the random-init backbone (epoch 0)
+  encoder: target           # target | context (identical for sigreg)
+  tasks: [sst2, ag_news, snli]
+  head: linear              # linear | mlp
+  epochs: 5
+  batch_size: 256
+  lr: 1.0e-3
+  weight_decay: 1.0e-4
+  max_length: 128
+  encode_batch_size: 1024
+  cache_dir: data/downstream_cache
