@@ -21,12 +21,12 @@ Hai setting chống collapse (§4):
 
 ```
 configs/default.yaml   toàn bộ hyper-parameter (chung cho 2 setting)
-prepare_data.py        ~3M câu tiếng Anh từ C4 → tokenize sẵn (.npy)
+prepare_data.py        ~1M câu tiếng Anh từ C4 → tokenize sẵn (.npy)
 data.py                dataset, length-grouped sampler, span-mask collator
 tjepa.py               EnergyTJEPA: encoders + NoisyPredictor + EMA
 energy_loss.py         energy_score(), sigreg()
 diagnostics.py         chẩn đoán collapse (eval mode, câu + mask + noise cố định)
-pretrain.py            stage 1 (+ gọi stage 2 mỗi 2 epoch)
+pretrain.py            stage 1 (+ gọi stage 2 mỗi 5 epoch)
 downstream.py          stage 2: freeze backbone, train head 5 epoch
 plot_diagnostics.py    vẽ các đường diagnostics / downstream theo thời gian
 ```
@@ -36,14 +36,14 @@ plot_diagnostics.py    vẽ các đường diagnostics / downstream theo thời 
 ```bash
 pip install -r requirements.txt
 
-# 0. dữ liệu: 3M câu train + 20k câu val (stream C4, ~vài chục phút)
+# 0. dữ liệu: 1M câu train + 20k câu val (stream C4, khoảng 10 phút)
 python prepare_data.py --out_dir data/c4_sentences
 
 # 1. kiểm tra batch size vừa GPU (worst case: mọi câu dài max_length=128)
 python pretrain.py --setting sigreg --probe_memory
 python pretrain.py --setting ema    --probe_memory
 
-# 2. stage 1 + stage 2 định kỳ (30 epoch, eval mỗi 2 epoch, head 5 epoch)
+# 2. stage 1 + stage 2 định kỳ (30 epoch, eval mỗi 5 epoch, head 5 epoch)
 python pretrain.py --setting ema
 python pretrain.py --setting sigreg
 python pretrain.py --setting ema --resume          # chạy tiếp từ runs/ema/last.pt
@@ -82,7 +82,7 @@ rồi ghép `[u, v, |u−v|, u·v]`, vì backbone chỉ được pretrain trên 
 | `logs/train.jsonl` | mỗi 50 step: `loss`, `energy_score`, `attraction`, `pair`, `disp_ratio`, `sigreg`, `pred_cos`, `target_std`, `grad_norm`, `lr`, `tau`, throughput |
 | `logs/diag.jsonl` | mỗi 1000 step (eval mode, 2048 câu val cố định): loss terms + collapse stats + `collapse_flag` |
 | `logs/val.jsonl` | cuối mỗi epoch: loss trên toàn bộ tập val (mask cố định) |
-| `logs/downstream.jsonl` | epoch 0 (random init), 2, 4, …, 30: train/test/chance acc từng task |
+| `logs/downstream.jsonl` | epoch 0 (random init), 5, 10, …, 30: train/test/chance acc từng task |
 | `backbone_epXXX.pt` | encoder dùng cho eval (EMA: target encoder) |
 | `last.pt` | checkpoint đầy đủ để `--resume` |
 

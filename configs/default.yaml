@@ -39,7 +39,7 @@ optim:
   lr: 2.0e-4
   min_lr: 1.0e-6
   weight_decay: 0.01
-  warmup_steps: 10000
+  warmup_steps: 3500        # ~6% of 30 epochs × ~1950 steps (1M sentences, bs 512)
   grad_clip: 1.0
   bf16: true
 
@@ -50,7 +50,7 @@ logging:
   diag_batch_size: 256
 
 eval:
-  every_epochs: 2           # frozen-backbone downstream eval → logs/downstream.jsonl
+  every_epochs: 5           # frozen-backbone downstream eval → logs/downstream.jsonl
   at_start: true            # also evaluate the random-init backbone (epoch 0)
   encoder: target           # target | context (identical for sigreg)
   tasks: [sst2, ag_news, snli]

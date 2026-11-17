@@ -1,6 +1,6 @@
 # prepare_data.py
 # ─────────────────────────────────────────────────────────────────────────────
-# Build the pretraining corpus: ~3M English sentences split from C4 (streamed),
+# Build the pretraining corpus: ~1M English sentences split from C4 (streamed),
 # deduplicated, then pre-tokenized with the bert-base-uncased vocabulary.
 #
 # Output (in --out_dir):
@@ -71,7 +71,7 @@ def main():
     p.add_argument("--out_dir", default="data/c4_sentences")
     p.add_argument("--dataset", default="allenai/c4")
     p.add_argument("--dataset_config", default="en")
-    p.add_argument("--num_train", type=int, default=3_000_000)
+    p.add_argument("--num_train", type=int, default=1_000_000)
     p.add_argument("--num_val", type=int, default=20_000)
     p.add_argument("--min_words", type=int, default=6)
     p.add_argument("--max_words", type=int, default=64)
