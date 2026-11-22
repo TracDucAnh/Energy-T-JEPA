@@ -25,12 +25,12 @@ model:
   # visible_only / last_layer* are ablations toward I-JEPA (collapsed in the 3-epoch pilot).
   context: with_mask_tokens # with_mask_tokens: encoder reads [MASK] in place, predictor reads its states
                             # visible_only: encoder never sees target spans, predictor gets mask tokens
-  target: data2vec          # [ema] data2vec: mean of top-k layer-normed layers
+  target: data2vec          # data2vec: mean of top-k layer-normed layers
                             #       last_layer: last layer + parameter-free LN (I-JEPA)
                             #       last_layer_raw: last_hidden_state as is
                             #       data2vec_ffn: data2vec paper — FFN output before the last residual
                             #                     of the top-k blocks, LN each, averaged (no final LN)
-                            # [sigreg] always the shared encoder's raw last layer (LeJEPA)
+                            # [ema] from the EMA encoder; [sigreg] same recipe from the shared encoder
   target_top_k: 8           # [ema, target=data2vec*] number of top layers averaged
   predictor: transformer    # transformer: shallow noisy BERT (Energy T-JEPA, MSE baseline)
                             # linear: data2vec's linear regression head (point prediction only)

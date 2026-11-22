@@ -17,8 +17,9 @@
 #
 # Two anti-collapse settings (proposal §4):
 #   • "ema"    : EMA target encoder + stop-grad
-#   • "sigreg" : one shared encoder (no EMA, no stop-grad) + SIGReg on the
-#                target marginal (LeJEPA)
+#   • "sigreg" : one shared encoder (no EMA, no stop-grad); targets use the same
+#                recipe, computed in eval mode (no dropout) with gradient, and
+#                λ·SIGReg pushes their marginal toward N(0, I) (LeJEPA)
 # ─────────────────────────────────────────────────────────────────────────────
 
 from __future__ import annotations
@@ -194,40 +195,54 @@ class EnergyTJEPA(nn.Module):
         ctx = list(self.context_encoder.parameters())
         torch._foreach_lerp_(tgt, ctx, 1.0 - tau)
 
-    def _ema_targets(self, input_ids, attention_mask) -> torch.Tensor:
-        """EMA-encoder output on the full sentence, shaped by `self.target`:
+    def _targets(self, encoder, input_ids, attention_mask) -> torch.Tensor:
+        """Target representation of the full sentence from `encoder`, shaped by `self.target`:
         last_layer (I-JEPA: parameter-free LN), last_layer_raw, data2vec (top-k block outputs,
         LN each, average, LN), or data2vec_ffn (as in the data2vec paper: the FFN output before the
-        last residual of each of the top-k blocks, parameter-free LN each, then averaged)."""
+        last residual of each of the top-k blocks, parameter-free LN each, then averaged).
+        No no_grad here: the SIGReg setting backpropagates through its targets."""
+        if self.target == "data2vec_ffn":
+            feats = []
+            hooks = [layer.output.dense.register_forward_hook(lambda m, i, o: feats.append(o))
+                     for layer in encoder.encoder.layer[-self.target_top_k:]]
+            try:
+                encoder(input_ids=input_ids, attention_mask=attention_mask, return_dict=True)
+            finally:
+                for h in hooks:
+                    h.remove()
+            return sum(F.layer_norm(f.float(), f.shape[-1:]) for f in feats) / len(feats)
+        out = encoder(input_ids=input_ids, attention_mask=attention_mask,
+                      output_hidden_states=self.target == "data2vec", return_dict=True)
+        if self.target == "last_layer_raw":
+            return out.last_hidden_state.float()
+        if self.target == "last_layer":
+            h = out.last_hidden_state.float()
+            return F.layer_norm(h, h.shape[-1:])
+        layers = out.hidden_states[-self.target_top_k:]
+        z = sum(F.layer_norm(h.float(), h.shape[-1:]) for h in layers) / len(layers)
+        return F.layer_norm(z, z.shape[-1:])
+
+    def _ema_targets(self, input_ids, attention_mask) -> torch.Tensor:
         with torch.no_grad():
-            if self.target == "data2vec_ffn":
-                feats = []
-                hooks = [layer.output.dense.register_forward_hook(lambda m, i, o: feats.append(o))
-                         for layer in self.target_encoder.encoder.layer[-self.target_top_k:]]
-                try:
-                    self.target_encoder(input_ids=input_ids, attention_mask=attention_mask, return_dict=True)
-                finally:
-                    for h in hooks:
-                        h.remove()
-                return sum(F.layer_norm(f.float(), f.shape[-1:]) for f in feats) / len(feats)
-            out = self.target_encoder(input_ids=input_ids, attention_mask=attention_mask,
-                                      output_hidden_states=self.target == "data2vec", return_dict=True)
-            if self.target == "last_layer_raw":
-                return out.last_hidden_state.float()
-            if self.target == "last_layer":
-                h = out.last_hidden_state.float()
-                return F.layer_norm(h, h.shape[-1:])
-            layers = out.hidden_states[-self.target_top_k:]
-            z = sum(F.layer_norm(h.float(), h.shape[-1:]) for h in layers) / len(layers)
-            return F.layer_norm(z, z.shape[-1:])
+            return self._targets(self.target_encoder, input_ids, attention_mask)
+
+    def _shared_targets(self, input_ids, attention_mask) -> torch.Tensor:
+        """[sigreg] targets from the shared encoder WITH gradient, but in eval mode (no dropout), as the
+        EMA teacher is: otherwise dropout noise alone can make the targets look Gaussian to SIGReg."""
+        enc = self.context_encoder
+        was_training = enc.training
+        enc.eval()
+        try:
+            return self._targets(enc, input_ids, attention_mask)
+        finally:
+            enc.train(was_training)
 
     @torch.no_grad()
     def encode_targets(self, input_ids, attention_mask) -> torch.Tensor:
         """Loss-space target representation of the clean sentence [B, L, D]."""
         if self.use_ema:
             return self._ema_targets(input_ids, attention_mask)
-        return self.context_encoder(input_ids=input_ids, attention_mask=attention_mask,
-                                    return_dict=True).last_hidden_state
+        return self._shared_targets(input_ids, attention_mask)
 
     # ── forward ───────────────────────────────────────────────────────────────
 
@@ -244,16 +259,11 @@ class EnergyTJEPA(nn.Module):
         # at span positions are discarded below and replaced by the predictor's mask token.
         ctx_attn = attn * ~span if visible else attn
 
-        if self.use_ema:
-            ctx = self.context_encoder(input_ids=masked, attention_mask=ctx_attn,
-                                       return_dict=True).last_hidden_state
-            tgt = self._ema_targets(ids, attn)
-        else:
-            # Shared encoder, gradients flow through the target (LeJEPA: no stop-grad).
-            both = self.context_encoder(input_ids=torch.cat([masked, ids]),
-                                        attention_mask=torch.cat([ctx_attn, attn]),
-                                        return_dict=True).last_hidden_state
-            ctx, tgt = both.chunk(2)
+        # The two settings differ ONLY in where the targets come from (same recipe, `self.target`):
+        #   ema    : EMA copy of the encoder, eval mode, no gradient
+        #   sigreg : the shared encoder itself, eval mode, with gradient (LeJEPA: no stop-grad) + SIGReg
+        ctx = self.context_encoder(input_ids=masked, attention_mask=ctx_attn, return_dict=True).last_hidden_state
+        tgt = self._ema_targets(ids, attn) if self.use_ema else self._shared_targets(ids, attn)
 
         preds = self.predictor(ctx, attn, self.num_samples,
                                target_mask=span if visible else None)   # [K, B, L, D]
@@ -280,6 +290,7 @@ class EnergyTJEPA(nn.Module):
         if self.objective == "smooth_l1":
             loss = F.smooth_l1_loss(samples[0], target, beta=self.smooth_l1_beta, reduction="none").mean(-1).mean()
         if not self.use_ema:
+            # SIGReg on the very token targets the energy score predicts (random token subsample).
             z = tgt[attn.bool()].float()
             if z.shape[0] > self.sigreg_max_tokens:
                 z = z[torch.randperm(z.shape[0], device=z.device)[: self.sigreg_max_tokens]]

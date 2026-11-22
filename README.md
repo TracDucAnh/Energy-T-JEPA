@@ -35,9 +35,12 @@ Hai setting chống collapse (§4):
 | `--setting` | Target | Gradient qua target | Regularizer |
 |---|---|---|---|
 | `ema`    | EMA encoder (τ 0.996 → 1), theo `model.target` | không (stop-grad) | — |
-| `sigreg` | chính context encoder trên câu sạch, layer cuối thô (encoder dùng chung, kiểu LeJEPA) | có | `(1−λ)·ES + λ·SIGReg`, λ = 0.05 |
+| `sigreg` | chính encoder đó (dùng chung, kiểu LeJEPA), **cùng công thức target**, tính ở eval mode (không dropout) | có | `(1−λ)·ES + λ·SIGReg` trên đúng các token target, λ = 0.05 |
 
-Các run 30 epoch `ema`, `ema_beta2`, `sigreg` trong `modal_runs/results/` dùng đúng cấu hình mặc định này.
+Hai setting **chỉ khác nhau ở nguồn target và cơ chế chống sập**; encoder, predictor, loss, masking và công thức target giống hệt.
+Target của `sigreg` được tính ở eval mode để nhiễu dropout không thể "giả" phân phối Gaussian mà SIGReg kiểm định.
+
+Các run 30 epoch `ema` và `ema_beta2` trong `modal_runs/results/` dùng đúng cấu hình mặc định này. Run `sigreg` ở đó dùng **thiết kế cũ** (target là layer cuối thô, có dropout khi tính target) và đã sập ở eval mode; thiết kế hiện tại sửa đúng hai điểm đó.
 
 ## Cấu trúc
 
@@ -83,7 +86,7 @@ python compare_runs.py runs/ema:β=1 runs/ema_beta2:β=2 --out_dir figures/beta1
 
 Đổi hyper-parameter mà không sửa file: `--set optim.batch_size=640 loss.beta=0.5 eval.head=mlp`.
 
-**Batch size**: mặc định 512 cho cả hai setting (giữ bằng nhau để so sánh công bằng). Đã đo trên A100-80GB: peak 44GB (`ema`) và 68GB (`sigreg`) ở worst case L = 128.
+**Batch size**: mặc định 512 cho cả hai setting (giữ bằng nhau để so sánh công bằng). Đã đo trên A100-80GB: peak 44GB (`ema`) và 68GB (`sigreg`, thiết kế cũ) ở worst case L = 128. Thiết kế mới vẫn chạy encoder có gradient trên hai câu (chia thành hai lượt), nên bộ nhớ dự kiến tương đương. Nên đo lại bằng `--probe_memory`.
 Setting `sigreg` tốn bộ nhớ hơn vì encoder chạy có gradient trên cả câu mask lẫn câu sạch
 (batch 2B). Theo ước lượng, 512 vừa với GPU 96GB ở worst case L = 128, nhưng hãy chạy
 `--probe_memory` trên máy thật trước để xác nhận rồi chỉnh lại nếu cần.
