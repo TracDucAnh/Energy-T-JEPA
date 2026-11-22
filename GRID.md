@@ -1,4 +1,4 @@
-# Lưới 2×2: loss × target, cộng baseline data2vec (chạy trên máy GPU của bạn)
+# Lưới thí nghiệm: loss × target, EMA vs SIGReg, baseline data2vec (chạy trên máy GPU của bạn)
 
 Thí nghiệm này trả lời hai câu hỏi trên **cùng một backbone**:
 
@@ -9,8 +9,10 @@ Thí nghiệm này trả lời hai câu hỏi trên **cùng một backbone**:
 |---|---|---|
 | **Energy T-JEPA** (β = 1, K = 4, có ε) | `es_top8` | `es_last` |
 | **T-JEPA, point MSE** (không ε, K = 1) | `mse_top8` | `mse_last` |
+| **Energy T-JEPA, SIGReg** (không EMA) | `es_top8_sigreg` | `es_last_sigreg` |
+| **data2vec** (baseline, xem bên dưới) | `d2v` | |
 
-Mọi thứ khác giống hệt nhau giữa 4 nhánh:
+Mọi thứ khác giống hệt nhau giữa các nhánh của lưới 2×2:
 - encoder đọc `[MASK]` và predictor transformer;
 - EMA τ 0.996 → 1;
 - 1 triệu câu C4 và seed 0;
@@ -18,6 +20,13 @@ Mọi thứ khác giống hệt nhau giữa 4 nhánh:
 - downstream (SST-2, AG News, SNLI; backbone đóng băng + linear probe 5 epoch) **mỗi 5 epoch**, tính cả epoch 0.
 
 Target `last_layer` là layer cuối của EMA encoder cộng LayerNorm không tham số.
+
+### Hai nhánh SIGReg: Energy T-JEPA không dùng EMA
+
+`es_top8_sigreg` và `es_last_sigreg` giống hệt `es_top8` / `es_last` (encoder, predictor, energy score, masking, công thức target), **chỉ khác cơ chế chống sập**:
+- không có teacher EMA; target được tính bởi **chính encoder đó** trên câu đầy đủ;
+- target tính ở **eval mode** (không dropout) nhưng **có gradient**, như LeJEPA không dùng stop-grad;
+- loss là `(1−λ)·ES + λ·SIGReg`, λ = 0,05, với SIGReg áp lên đúng các token target mà energy score dự đoán (lấy mẫu 8192 token).
 
 ### Baseline `d2v`: data2vec theo paper gốc
 
@@ -49,14 +58,17 @@ Phần dùng chung với mọi nhánh: backbone BERT-base, 1M câu C4, AdamW lr 
   - Nếu `mse_last` sập còn `es_last` không, thì chính loss đã thay được "bộ ổn định" của data2vec.
   - Nếu cả hai `*_last` đều sập, thì top-8 là yếu tố chống sập và nên được báo cáo như vậy.
 - **H4 (so với data2vec):** `es_top8` và `es_last` so với `d2v`, về biểu diễn (rank, participation ratio, cos) và downstream.
+- **H5 (EMA vs SIGReg):** §4 của đề cương dự đoán rằng chỉ ràng buộc ngân sách biên (SIGReg) mới biến collapse thành trung tính. Trường hợp quyết định là target layer cuối: nếu `es_last` (EMA) sập mà `es_last_sigreg` không, đó là bằng chứng trực tiếp cho §4.
 
 ## 1. Yêu cầu
 
 - GPU NVIDIA hỗ trợ **bf16** (Ampere trở lên: A100, A6000, RTX 30xx/40xx, H100…).
-- **Bộ nhớ GPU:** batch 512 đo được peak khoảng **44 GB** cho nhánh energy score ở worst case (mọi câu dài 128 token) trên A100-80GB. Nhánh MSE và `d2v` tốn ít hơn. Với GPU nhỏ hơn, xem mục 3.
-- **Đĩa:** khoảng 25 GB cho 5 nhánh. Mỗi nhánh lưu 6 backbone (epoch 5, 10, …, 30; mỗi file khoảng 0,4 GB) và `last.pt` (khoảng 1,8 GB), cộng dữ liệu khoảng 1 GB.
+- **Bộ nhớ GPU:** batch 512, worst case (mọi câu dài 128 token), đo trên A100-80GB:
+  - nhánh EMA energy score: peak khoảng **44 GB**; nhánh MSE và `d2v` tốn ít hơn;
+  - nhánh **SIGReg**: khoảng **68 GB** (đo với thiết kế SIGReg cũ; thiết kế mới dự kiến tương đương), vì gradient đi qua cả lượt tính target. Cần GPU 80 GB, hoặc giảm batch cho **mọi** nhánh (mục 3).
+- **Đĩa:** khoảng 35 GB cho 7 nhánh. Mỗi nhánh lưu 6 backbone (epoch 5, 10, …, 30; mỗi file khoảng 0,4 GB) và `last.pt` (khoảng 1,8 GB), cộng dữ liệu khoảng 1 GB.
 - **Internet ở lần chạy đầu:** để stream C4, tải tokenizer `bert-base-uncased` và 3 bộ downstream từ Hugging Face.
-- **Python 3.10+**:
+- **bash** (3.2 trở lên) và **Python 3.10+**:
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
@@ -66,46 +78,79 @@ pip install -r requirements.txt
 
 ## 2. Chạy
 
+### Một máy
+
 ```bash
-# 1 GPU: 5 nhánh chạy lần lượt
-bash run_grid.sh
-
-# chỉ chạy một số nhánh (vd. chỉ phép so sánh với data2vec)
-ARMS="es_top8 es_last d2v" bash run_grid.sh
-
-# nhiều GPU: nhánh thứ i chạy trên GPU (i mod số GPU), song song
-GPUS=0,1,2,3 bash run_grid.sh
-
-# chạy nền, an toàn khi mất kết nối SSH
-nohup bash run_grid.sh > grid.log 2>&1 &
+bash run_grid.sh                          # 1 GPU: các nhánh chạy lần lượt
+GPUS=0,1,2,3 bash run_grid.sh             # 4 GPU, song song
+ARMS="es_top8 es_top8_sigreg" bash run_grid.sh   # chỉ một số nhánh
+nohup env GPUS=0,1,2,3 bash run_grid.sh > grid.log 2>&1 &   # chạy nền, an toàn khi mất SSH
 ```
 
-Script làm theo thứ tự:
-1. Tạo corpus 1M câu tại `data/c4_sentences` nếu chưa có (khoảng 10 phút), rồi tạo cache downstream **một lần** (để các nhánh chạy song song không ghi đè cache của nhau).
-2. Train các nhánh (mặc định cả 5).
-3. Chạy `analyze_grid.py preds` trên GPU: dự đoán từng mẫu test của backbone epoch 30 với 5 head seed.
-4. Chạy `analyze_grid.py report`: vẽ hình và viết báo cáo.
+Mỗi GPU có một *worker* lấy nhánh kế tiếp còn trống từ một **hàng đợi chung** (`runs/grid/.claims/`). GPU nào xong trước thì nhận việc tiếp, nên tải được cân bằng tự động. Các nhánh dài nhất (SIGReg) được xếp lên đầu hàng đợi.
 
-**Chạy tiếp sau khi bị ngắt:** chạy lại đúng lệnh cũ. Nhánh đã xong (đã có downstream ở epoch 30) được bỏ qua; nhánh dở dang tiếp tục từ `last.pt`.
+### Nhiều máy (2 hoặc 4 máy) chạy cùng lúc
+
+**Cách A — các máy dùng chung ổ lưu trữ** (NFS, Lustre, ổ mạng…), cùng một thư mục project:
+
+```bash
+# chạy đúng lệnh này trên MỖI máy, cùng lúc
+GPUS=0,1,2,3 bash run_grid.sh
+```
+
+- Mọi GPU trên mọi máy cùng lấy việc từ một hàng đợi; mỗi nhánh chạy đúng một lần.
+- Dữ liệu và cache chỉ do một máy tạo, các máy khác chờ.
+- Máy nào hoàn thành nhánh cuối cùng sẽ tự chạy phân tích, đúng một lần.
+- Thêm máy giữa chừng cũng được: máy mới chỉ nhận các nhánh chưa ai nhận.
+
+**Cách B — các máy KHÔNG dùng chung ổ:** chia tĩnh các nhánh theo `NUM_NODES` / `NODE_RANK`:
+
+```bash
+# 2 máy
+NUM_NODES=2 NODE_RANK=0 GPUS=0,1,2,3 bash run_grid.sh    # máy 1
+NUM_NODES=2 NODE_RANK=1 GPUS=0,1,2,3 bash run_grid.sh    # máy 2
+
+# 4 máy: NUM_NODES=4 và NODE_RANK = 0, 1, 2, 3 trên từng máy
+```
+
+Nhánh thứ i (theo thứ tự trong `ARMS`) thuộc về máy `i mod NUM_NODES`. Khi tất cả xong, gom kết quả về một máy rồi chạy phân tích:
+
+```bash
+rsync -a may2:/duong/dan/project/runs/grid/ runs/grid/      # lặp lại cho từng máy khác
+ANALYZE_ONLY=1 GPUS=0 bash run_grid.sh
+```
+
+Ở cách B, mỗi máy tự tạo corpus. `prepare_data.py` đọc C4 theo thứ tự cố định nên các máy sẽ ra cùng 1M câu. Để chắc chắn tuyệt đối, có thể tạo trên một máy rồi `rsync` thư mục `data/` sang các máy kia trước khi chạy.
+
+### Thứ tự công việc của script
+1. Tạo corpus 1M câu tại `data/c4_sentences` (khoảng 10 phút) và cache downstream, mỗi thứ **một lần**.
+2. Train các nhánh qua hàng đợi.
+3. Khi **mọi** nhánh đã xong: `analyze_grid.py preds` (GPU; dự đoán từng mẫu test ở epoch 30, 5 head seed), rồi `analyze_grid.py report` (vẽ hình, viết báo cáo).
+
+**Chạy tiếp sau khi bị ngắt:** chạy lại đúng lệnh cũ. Nhánh đã xong (đã có downstream epoch 30) được bỏ qua; nhánh dở dang tiếp tục từ `last.pt`.
+- Nếu một tiến trình bị kill trên cùng máy, claim của nó tự được nhận lại.
+- Nếu **cả một máy** chết khi đang giữ nhánh (cách A), xoá claim của nhánh đó để máy khác nhận: `rm -r runs/grid/.claims/<arm>`.
 
 Các biến môi trường tuỳ chọn:
 
 | Biến | Mặc định | Ý nghĩa |
 |---|---|---|
-| `GPUS` | `0` | danh sách GPU, phân tách bằng dấu phẩy |
-| `GRID_DIR` | `runs/grid` | thư mục output |
+| `GPUS` | `0` | GPU của máy này, phân tách bằng dấu phẩy |
+| `ARMS` | `es_top8_sigreg es_last_sigreg es_top8 es_last mse_top8 mse_last d2v` | các nhánh và thứ tự ưu tiên |
+| `NUM_NODES`, `NODE_RANK` | `1`, `0` | chia tĩnh nhánh giữa các máy (cách B) |
+| `ANALYZE_ONLY` | `0` | `1` = chỉ chạy phân tích |
+| `GRID_DIR` | `runs/grid` | thư mục output (cách A: phải nằm trên ổ chung) |
 | `DATA_DIR` | `data/c4_sentences` | corpus đã tokenize |
 | `CACHE_DIR` | `data/downstream_cache` | cache downstream |
-| `ARMS` | `es_top8 mse_top8 es_last mse_last d2v` | các nhánh cần chạy |
 | `EXTRA` | rỗng | override thêm, áp dụng **cho mọi nhánh** (vd. `optim.batch_size=256`) |
 | `PYTHON` | `python` | trình thông dịch |
 
 ## 3. GPU ít bộ nhớ hơn
 
-Kiểm tra trước với nhánh tốn bộ nhớ nhất:
+Kiểm tra trước với nhánh tốn bộ nhớ nhất (SIGReg):
 
 ```bash
-python pretrain.py --setting ema --probe_memory \
+python pretrain.py --setting sigreg --probe_memory \
   --set loss.objective=energy model.target=data2vec optim.batch_size=512
 ```
 
@@ -116,13 +161,21 @@ Nếu báo không vừa, giảm batch **cho mọi nhánh** qua `EXTRA`, ví dụ
 
 ## 4. Thời gian ước tính
 
-Trên A100-80GB (đo trên Modal): nhánh energy score khoảng **2,5 giờ**. Nhánh MSE và `d2v` nhanh hơn chút, vì predictor chỉ chạy 1 lần (`d2v` chỉ có một lớp linear); hai nhánh này chưa đo riêng. Bảy lần eval downstream thêm khoảng 10 phút mỗi nhánh.
+Trên A100-80GB (đo trên Modal):
+- nhánh EMA energy score: khoảng **2,5 giờ**;
+- nhánh SIGReg: khoảng **3,6 giờ** (đo với thiết kế cũ);
+- nhánh MSE và `d2v`: nhanh hơn EMA chút, vì predictor chỉ chạy 1 lần (`d2v` chỉ có một lớp linear); chưa đo riêng.
 
-| Cấu hình | Thời gian (5 nhánh) |
+Bảy lần eval downstream thêm khoảng 10 phút mỗi nhánh.
+
+| Cấu hình (7 nhánh, hàng đợi chung) | Thời gian ước tính |
 |---|---|
-| 1 × A100 | khoảng 11–12 giờ |
-| 5 × A100 | khoảng 2,5–3 giờ |
-| 4 × A100 | khoảng 5 giờ (GPU 0 chạy 2 nhánh) |
+| 1 máy × 1 A100 | khoảng 19–20 giờ |
+| 1 máy × 4 A100 | khoảng 6 giờ |
+| 2 máy × 4 A100 (8 GPU) | khoảng 3,6–4 giờ (bị giới hạn bởi nhánh SIGReg dài nhất) |
+| 4 máy × 2 A100 (8 GPU) | khoảng 3,6–4 giờ |
+
+Từ 7 GPU trở lên thì không nhanh thêm, vì mỗi nhánh chạy trên một GPU. Thời gian khi đó bằng nhánh dài nhất.
 
 GPU khác thì tỉ lệ theo throughput: `train.log` in ra `tok/s` mỗi 50 step; A100 đạt khoảng 92k tok/s.
 
@@ -140,7 +193,7 @@ Dòng `[diag] … ⚠ POSSIBLE COLLAPSE` chỉ là cảnh báo heuristic: một 
 
 ```
 runs/grid/
-├── es_top8/  mse_top8/  es_last/  mse_last/  d2v/
+├── es_top8/  mse_top8/  es_last/  mse_last/  d2v/  es_top8_sigreg/  es_last_sigreg/
 │   ├── train.log                     stdout của pretrain.py
 │   ├── config.yaml                   cấu hình đầy đủ của nhánh
 │   ├── logs/{train,val,diag,downstream}.jsonl
@@ -202,7 +255,17 @@ Loss của data2vec (Smooth L1 trên target của nó) **không so được** v�
 - `fig_vs_d2v_training.png`: chẩn đoán collapse theo thời gian cho 3 nhánh: participation ratio và rank của câu, cos của câu và token, std của câu đã L2-normalize, rank của target.
 - `fig_vs_d2v_downstream.png`: accuracy theo epoch cho từng task, cộng một panel Δ (arm − data2vec) ở epoch 30, có khoảng tin cậy 95% ghép cặp khi đã có `preds`.
 
-**Mã hoá màu:** màu là loss (xanh dương = energy score, cam = MSE, xanh lá = data2vec). Kiểu nét và marker là target (nét liền ● = top-8, nét đứt ■ = layer cuối, ◆ = target của data2vec).
+**Bảng 6 — EMA so với SIGReg** (H5), chỉ có khi các nhánh `*_sigreg` đã chạy:
+- trạng thái cuối của `es_top8`, `es_top8_sigreg`, `es_last`, `es_last_sigreg` (cùng các cột như bảng 5);
+- McNemar ghép cặp SIGReg vs EMA, cùng target (`es_top8_sigreg` vs `es_top8`, `es_last_sigreg` vs `es_last`), Holm trên 6 kiểm định.
+
+**Hình:**
+- `fig_ema_vs_sigreg_training.png`: chẩn đoán collapse theo thời gian cho 4 nhánh.
+- `fig_ema_vs_sigreg_downstream.png`: accuracy theo epoch cộng panel Δ (SIGReg − EMA) ở epoch 30.
+
+Dòng đáng xem nhất là `es_last` so với `es_last_sigreg`. Nếu nhánh EMA sập (`collapse` khác "no collapse", accuracy gần mức chance) còn nhánh SIGReg thì không, đó là bằng chứng cho §4 của đề cương.
+
+**Mã hoá màu:** màu là loss / cơ chế chống sập (xanh dương = energy score + EMA, vàng cam = energy score + SIGReg, cam = MSE, xanh lá = data2vec). Kiểu nét và marker là target (nét liền ● = top-8, nét đứt ■ = layer cuối, ◆ = target của data2vec).
 
 ## 8. Giới hạn
 

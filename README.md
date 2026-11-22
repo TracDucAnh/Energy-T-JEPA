@@ -57,8 +57,8 @@ plot_diagnostics.py    vẽ các đường diagnostics / downstream theo thời 
 analyze_run.py         3 hình phân tích cho 1 run: loss, downstream, biểu diễn
 compare_runs.py        so sánh các run khác nhau một setting (vd. K = 4 vs 8): 3 hình + bảng
 paired_test.py         kiểm định McNemar (cặp, cùng tập test) giữa 2 backbone, nhiều head seed
-run_grid.sh            lưới 2×2 {Energy T-JEPA, point MSE} × {target top-8, layer cuối} + baseline data2vec → GRID.md
-analyze_grid.py        phân tích lưới: hình, McNemar cho 4 contrast, tương tác (bootstrap), so với data2vec
+run_grid.sh            lưới 2×2 {Energy T-JEPA, point MSE} × {top-8, layer cuối} + EMA vs SIGReg + data2vec; nhiều GPU/máy → GRID.md
+analyze_grid.py        phân tích lưới: hình, McNemar, tương tác (bootstrap), so với data2vec, EMA vs SIGReg
 ```
 
 ## Chạy
