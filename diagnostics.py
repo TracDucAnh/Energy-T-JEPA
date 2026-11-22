@@ -22,7 +22,8 @@ import torch.nn.functional as F
 
 from energy_loss import sigreg
 
-LOSS_KEYS = ("loss", "energy_score", "attraction", "pair", "pred_cos", "target_std", "sigreg")
+LOSS_KEYS = ("loss", "energy_score", "attraction", "pair", "pred_cos", "target_std", "sigreg",
+             "es_b1", "es_b2", "attraction_b1", "pair_b1")
 
 
 @torch.no_grad()
@@ -108,6 +109,7 @@ def run_diagnostics(model, batches: list[dict], device, amp_dtype=torch.bfloat16
 
         stats = {f"diag/{k}": v / n for k, v in sums.items()}
         stats["diag/disp_ratio"] = stats["diag/pair"] / max(stats["diag/attraction"], 1e-12)
+        stats["diag/disp_b1"] = stats["diag/pair_b1"] / max(stats["diag/attraction_b1"], 1e-12)
 
         tgt_tok = torch.cat(tgt_tok)
         stats.update(collapse_stats(tgt_tok, "target_tok"))        # what the predictor regresses on
@@ -142,4 +144,5 @@ def evaluate_val_loss(model, loader, device, amp_dtype=torch.bfloat16) -> dict:
     model.train(was_training)
     stats = {f"val/{k}": v / max(n, 1) for k, v in sums.items()}
     stats["val/disp_ratio"] = stats["val/pair"] / max(stats["val/attraction"], 1e-12)
+    stats["val/disp_b1"] = stats["val/pair_b1"] / max(stats["val/attraction_b1"], 1e-12)
     return stats

@@ -1,0 +1,570 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{tikz}
+\usepackage{booktabs}
+\usepackage{microtype}
+\usepackage[colorlinks=true,allcolors=blue]{hyperref}
+
+\usetikzlibrary{arrows.meta,positioning,calc,fit,backgrounds,shapes.misc,decorations.pathreplacing}
+
+\theoremstyle{plain}
+\newtheorem{proposition}{Proposition}
+\newtheorem{lemma}{Lemma}
+\theoremstyle{remark}
+\newtheorem{remark}{Remark}
+\theoremstyle{definition}
+\newtheorem{assumption}{Assumption}
+
+\newcommand{\RR}{\mathbb{R}}
+\newcommand{\EE}{\mathbb{E}}
+\newcommand{\Var}{\operatorname{Var}}
+\newcommand{\Cov}{\operatorname{Cov}}
+\newcommand{\sg}{\operatorname{sg}}
+\newcommand{\zC}{z_C}
+\newcommand{\zT}{z_T}
+\newcommand{\ES}{\mathrm{ES}}
+
+\title{\bf From Centroids to Distributions:\\
+Replacing the Squared-Error Objective in Text JEPA\\[0.3em]
+\large A Short Research Proposal}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+\vspace{-3em}
+
+\begin{abstract}
+\noindent
+Our prior diagnostic study showed that deterministic, squared-error latent prediction fails on
+text because masked spans admit multiple valid completions whose target representations do not
+share a coherent center. The squared-error optimum is a conditional \emph{mean}, so the predictor
+returns a centroid that corresponds to no actual completion, and the encoder can reduce loss by
+merging the very distinctions it should encode. This proposal argues that the fix belongs in the
+\emph{objective}, not the architecture, and proposes replacing the squared error with the
+\emph{energy score}, a strictly proper scoring rule whose optimum is the full conditional law
+rather than its mean. We make two claims. First, the squared error is exactly the degenerate
+$\beta = 2$ case of the energy score, so our earlier bias--variance diagnosis is a special case of
+a broader family, and any $\beta \in (0,2)$ escapes it. Second, and crucially, a proper scoring
+rule alone is \emph{not} sufficient: collapse remains weakly loss-reducing. The key mechanism
+turns collapse from a rewarded escape route into a neutral one only when the proper scoring rule
+is paired with a constraint that fixes the \emph{marginal covariance} of the targets (SIGReg, or
+per-dimension standardization across tokens), because a fixed marginal budget converts
+within-context merging into between-context spread by the law of total variance. Per-token
+LayerNorm, as used by I-JEPA and data2vec, fixes only the norm and does not provide this
+budget. The predictor's noise channel plays the role of the latent variable $z$ of the original
+JEPA formulation, which I-JEPA dropped.
+\end{abstract}
+
+\section{Background: T-JEPA as deterministic latent prediction}
+
+Let $x = (x^{(1)},\dots,x^{(N)})$ be a token sequence. A masking procedure samples disjoint
+context and target index sets $C, T \subseteq [N]$. The masked sequence $\tilde x$, in which every
+target token is replaced by \texttt{[MASK]}, is encoded by $f_\theta$. The full sequence is encoded
+by an EMA target encoder $f_{\bar\theta}$. A predictor $g_\phi$ maps the context representation
+at each masked position $p_j$ to a prediction of the target representation:
+\begin{equation}
+\zC = f_\theta(\tilde x),
+\qquad
+\zT^{(j)} = f_{\bar\theta}(x)^{(j)} \in \RR^d,
+\qquad
+\hat z_T^{(j)} = g_\phi(\zC, p_j),
+\end{equation}
+with $\bar\theta \leftarrow \tau\bar\theta + (1-\tau)\theta$. Figure~\ref{fig:arch} shows the
+architecture; everything in it is retained by this proposal except the shaded loss block and a
+single noise channel into the predictor.
+
+\paragraph{Relation to data2vec and I-JEPA.}
+This instantiation is deliberately close to data2vec (Baevski et al., 2022). The context encoder
+reads \texttt{[MASK]} tokens in place, as in BERT and data2vec. Targets average the top-$K$
+layer-normed layers of the EMA encoder, as in data2vec. It keeps the JEPA principle of prediction
+in representation space through a dedicated predictor, and differs from data2vec in three ways:
+\begin{enumerate}\itemsep1pt
+\item a separate transformer predictor $g_\phi$ instead of a linear regression head;
+\item a latent variable $\varepsilon$ fed to the predictor;
+\item a distributional objective in place of point regression.
+\end{enumerate}
+The latent $\varepsilon$ is the element that the original JEPA formulation (LeCun, 2022) contains
+and I-JEPA dropped. It carries the information about the target that the context does not
+determine.
+
+\paragraph{Where the contribution lies.}
+The real differences between Energy T-JEPA and data2vec are therefore the three elements above:
+the separate transformer predictor, the latent $\varepsilon$ (the $z$ of JEPA), and the
+distributional objective. The contribution should be judged on these, not on whether the target
+averages one layer or eight. The number of target layers is an orthogonal design choice. We
+evaluate it as an ablation in a $2\times2$ grid that crosses the objective (energy score versus
+point-predictor squared error on the same backbone) with the target (top-$K$ average versus last
+layer). If the last-layer target collapses under squared error but not under the energy score, the
+objective itself removes the need for data2vec's stabilizer. If it collapses under both, multi-layer
+targets are a stabilizer worth reporting in their own right.
+
+A variant faithful to I-JEPA (Assran et al., 2023) is kept as an ablation. In that variant the
+context encoder never sees the target span, the predictor is queried by a learned mask token plus
+position, and the target is the last layer with parameter-free LayerNorm. In a 3-epoch,
+single-seed pilot it collapsed completely within 500 steps under both the squared error and the
+energy score. The present design trained stably for 30 epochs under both objectives. The choice is
+therefore empirical, and Section~\ref{sec:plan} tests it directly.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\small,
+  box/.style={draw, rounded corners=2pt, minimum height=8mm, minimum width=20mm, align=center},
+  enc/.style={box, fill=blue!8, minimum width=24mm},
+  lossbox/.style={box, fill=orange!15, draw=orange!60!black, thick, minimum width=30mm},
+  tok/.style={draw, minimum size=5.5mm, inner sep=0pt, font=\scriptsize},
+  mask/.style={tok, fill=gray!35},
+  ar/.style={-{Stealth[length=2mm]}, thick}
+]
+
+% --- input sequences -------------------------------------------------
+\node[font=\footnotesize] at (-2.1,1.5) {masked input $\tilde x$};
+\foreach \i/\t [count=\c from 0] in {0/The, 1/cat, 2/?, 3/on, 4/the, 5/mat} {
+  \ifnum\i=2
+    \node[mask] at (\c*0.62, 0.95) {\tiny\texttt{[M]}};
+  \else
+    \node[tok] at (\c*0.62, 0.95) {\t};
+  \fi
+}
+
+\node[font=\footnotesize] at (-2.1,-1.1) {full input $x$};
+\foreach \i/\t [count=\c from 0] in {0/The, 1/cat, 2/sat, 3/on, 4/the, 5/mat} {
+  \ifnum\i=2
+    \node[tok, fill=green!20] at (\c*0.62, -0.65) {\t};
+  \else
+    \node[tok] at (\c*0.62, -0.65) {\t};
+  \fi
+}
+
+% --- encoders --------------------------------------------------------
+\node[enc] (fc) at (5.4, 0.95) {context encoder\\$f_\theta$};
+\node[enc, fill=blue!4] (ft) at (5.4,-0.65) {target encoder\\$f_{\bar\theta}$ (EMA, $\sg$)};
+
+\draw[ar] (3.35,0.95) -- (fc);
+\draw[ar] (3.35,-0.65) -- (ft);
+
+% --- predictor -------------------------------------------------------
+\node[box, fill=blue!8] (pred) at (9.1, 0.95) {predictor $g_\phi$\\$(\zC, p_j, \varepsilon)$};
+\draw[ar] (fc) -- node[above, font=\scriptsize] {$\zC$} (pred);
+
+\node[font=\scriptsize, align=center] (noise) at (9.1, 2.35) {$\varepsilon \sim \mathcal{N}(0,I)$\\[-1pt]\textit{(new: latent $z$)}};
+\draw[ar, dashed, draw=orange!70!black] (noise) -- (pred);
+
+% --- loss ------------------------------------------------------------
+\node[lossbox] (loss) at (9.1,-0.65) {objective\\$\mathcal{L}(\hat z, \zT^{(j)})$};
+\draw[ar] (pred) -- node[right, font=\scriptsize] {$\hat z$} (loss);
+\draw[ar] (ft) -- node[above, font=\scriptsize] {$\zT^{(j)}$} (loss);
+
+% EMA feedback
+\draw[ar, dashed, gray] (fc.south) -- node[right, font=\scriptsize, black, pos=0.45] {EMA} (ft.north);
+
+\end{tikzpicture}
+\caption{The T-JEPA architecture. The context encoder reads the sentence with the target span
+replaced by \texttt{[MASK]}. The predictor maps its states at the masked positions $p_j$ to
+predictions. The target encoder (EMA, stop-gradient) reads the full sentence, and its top layers
+are averaged into the target. This proposal leaves the encoders, masking, EMA and stop-gradient
+untouched. It changes the shaded objective and adds a single noise channel
+$\varepsilon$, the latent variable of the original JEPA formulation, so the predictor can emit a
+\emph{distribution} rather than a point.}
+\label{fig:arch}
+\end{figure}
+
+\section{The problem: squared error learns a centroid}
+
+The standard objective is the squared-error latent prediction loss
+\begin{equation}
+\mathcal{L}_{\mathrm{JEPA}}(\theta,\phi)
+= \EE_{x,C,T}\left[\frac{1}{|T|}\sum_{j \in T}
+\big\| g_\phi(f_\theta(x_C), p_j) - \sg\big(f_{\bar\theta}(x)^{(j)}\big)\big\|_2^2\right].
+\label{eq:mse}
+\end{equation}
+For fixed $(\zC, p_j)$ the minimiser of \eqref{eq:mse} is the conditional mean
+$g^\star_\phi(\zC,p_j) = \EE[\zT^{(j)} \mid \zC, p_j]$, and the loss decomposes into a reducible
+approximation term and an irreducible conditional variance:
+\begin{equation}
+\EE\big\|g_\phi - \zT^{(j)}\big\|_2^2
+= \underbrace{\EE\big\|g_\phi - \bar z^{(j)}\big\|_2^2}_{\text{reducible}}
++ \underbrace{\EE\big[\Var(\zT^{(j)} \mid \zC,p_j)\big]}_{\text{irreducible}} .
+\label{eq:bv}
+\end{equation}
+Writing $h_j(v;x_C)$ for the target representation induced by completing the masked position with
+token $v$, the optimal predictor is
+\begin{equation}
+g^\star_\phi(\zC,p_j) = \sum_{v \in \mathcal{V}} p(v \mid x_C)\, h_j(v; x_C),
+\label{eq:centroid}
+\end{equation}
+a centroid over plausible completions. When several completions carry non-negligible mass and
+occupy separated directions, this centroid need not correspond to \emph{any} valid completion
+(Figure~\ref{fig:centroid}, left).
+
+\begin{assumption}[Separated plausible continuations]
+\label{as:sep}
+For a context $x_C$ there exist $m \ge 2$ completions $v_1,\dots,v_m$ with
+$p(v_i \mid x_C) \ge \alpha$ and $\|h_j(v_i;x_C) - h_j(v_\ell;x_C)\|_2 \ge \Delta$ for $i \ne \ell$.
+\end{assumption}
+
+\noindent
+Under Assumption~\ref{as:sep} the irreducible term of \eqref{eq:bv} is bounded below by
+$\tfrac{1}{2}\alpha^2 m(m-1)\Delta^2$. The predictor cannot touch this floor. The \emph{encoder},
+however, can: by mapping distinct completions closer together it shrinks $\Delta$ and lowers the
+loss. Collapse is therefore not an optimisation accident but a descent direction that the
+objective actively rewards.
+
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\small,
+  mode/.style={circle, fill=blue!65, inner sep=1.6pt},
+  cent/.style={cross out, draw=red!80!black, thick,
+               minimum size=6pt, inner sep=0pt},
+  samp/.style={circle, fill=orange!85!black, inner sep=1.2pt},
+  ar/.style={-{Stealth[length=1.8mm]}}
+]
+
+% ===================== LEFT PANEL: MSE =====================
+\begin{scope}
+\draw[rounded corners=3pt, draw=gray!45]
+  (-2.5,-2.75) rectangle (2.5,2.4);
+
+\node[font=\bfseries\footnotesize] at (0,2.08)
+  {squared error ($\beta = 2$)};
+
+\node[mode] (a) at (-1.30, 1.10) {};
+\node[mode] (b) at ( 1.30, 1.10) {};
+\node[mode] (c) at ( 0.00,-0.90) {};
+
+\node[font=\scriptsize] at (-2.00, 1.10) {\textsf{sat}};
+\node[font=\scriptsize] at ( 2.00, 1.10) {\textsf{lay}};
+\node[font=\scriptsize] at ( 0.00,-1.33) {\textsf{rested}};
+
+% Conditional mean / centroid
+\node[cent] (ct) at (0,0.433) {};
+
+\node[
+  font=\scriptsize,
+  text=red!80!black,
+  align=left,
+  anchor=west
+] at (0.22,0.62) {
+  centroid\\[-2pt]
+  $\EE[\zT\mid\zC]$
+};
+
+\draw[ar, gray!70] (a) -- (ct);
+\draw[ar, gray!70] (b) -- (ct);
+\draw[ar, gray!70] (c) -- (ct);
+
+\node[
+  font=\scriptsize,
+  align=center,
+  text=red!80!black,
+  text width=4.3cm
+] at (0,-2.15) {
+  the predictor returns one point:\\[-2pt]
+  no valid completion lives there
+};
+
+\end{scope}
+
+
+% ===================== RIGHT PANEL: ENERGY =====================
+\begin{scope}[xshift=7.6cm]
+
+\draw[rounded corners=3pt, draw=gray!45]
+  (-2.5,-2.75) rectangle (2.5,2.4);
+
+\node[font=\bfseries\footnotesize] at (0,2.08)
+  {energy score ($\beta \in (0,2)$)};
+
+\node[mode] (a2) at (-1.30, 1.10) {};
+\node[mode] (b2) at ( 1.30, 1.10) {};
+\node[mode] (c2) at ( 0.00,-0.90) {};
+
+\node[font=\scriptsize] at (-2.00, 1.10) {\textsf{sat}};
+\node[font=\scriptsize] at ( 2.00, 1.10) {\textsf{lay}};
+\node[font=\scriptsize] at ( 0.00,-1.33) {\textsf{rested}};
+
+% Predicted samples clustered on the modes
+\foreach \p in {
+  (-1.46,1.44),(-1.00,1.36),(-1.52,0.80)
+}
+  \node[samp] at \p {};
+
+\foreach \p in {
+  (1.14,1.46),(1.58,1.32),(1.22,0.78)
+}
+  \node[samp] at \p {};
+
+\foreach \p in {
+  (-0.28,-0.62),(0.30,-0.70),(0.08,-1.16)
+}
+  \node[samp] at \p {};
+
+% ===================== LEGEND =====================
+
+% Attraction
+\draw[ar, orange!80!black]
+  (-2.05,-1.83) -- (-1.72,-1.83);
+
+\node[
+  font=\tiny,
+  align=left,
+  anchor=west
+] at (-1.62,-1.83) {
+  $\EE\|X-z^*\|^\beta$\\[-2pt]
+  attract samples to the target
+};
+
+% Repulsion
+\draw[
+  {Stealth[length=1.6mm]}-{Stealth[length=1.6mm]},
+  gray!65
+] (-2.05,-2.38) -- (-1.72,-2.38);
+
+\node[
+  font=\tiny,
+  align=left,
+  anchor=west
+] at (-1.62,-2.38) {
+  $-\frac12\EE\|X-X'\|^\beta$\\[-2pt]
+  repel samples from each other
+};
+
+\end{scope}
+
+\end{tikzpicture}
+
+\caption{Centroid degeneracy and its repair.
+\textbf{Left:} a point predictor trained with squared
+error must return the conditional mean, which sits between
+separated completions.
+\textbf{Right:} the energy score scores a \emph{sample set};
+the attraction term pulls samples toward the observed target
+while the repulsion term
+$-\frac12\EE\|X-X'\|^\beta$ prevents them
+from piling up on the mean.}
+
+\label{fig:centroid}
+\end{figure}
+
+
+\section{Proposed objective: the energy score}
+
+Let $F$ be a predictive distribution on $\RR^d$ and $y$ an observed target. The \emph{energy
+score} is
+\begin{equation}
+\ES_\beta(F, y) \;=\; \EE_{X \sim F}\|X - y\|_2^\beta
+\;-\; \tfrac{1}{2}\,\EE_{X,X' \sim F}\|X - X'\|_2^\beta ,
+\qquad X \perp X',
+\label{eq:es}
+\end{equation}
+(Gneiting \& Raftery, 2007; Sz\'ekely \& Rizzo, 2013). The first term attracts samples to the
+observation; the second repels them from one another.
+
+\begin{proposition}[Strict propriety: the optimum is the conditional law]
+\label{prop:proper}
+Fix a context and let $P$ denote the conditional law of $z^* = \zT^{(j)}$ given $(\zC, p_j)$.
+Let $\beta \in (0,2)$ and assume $\EE\|z^*\|^\beta < \infty$. Define
+$S_\beta(F) = \EE_{y \sim P}\big[\ES_\beta(F,y)\big]$. Then
+\begin{equation}
+S_\beta(F) - S_\beta(P) \;=\; \tfrac{1}{2}\,\mathcal{E}_\beta(F,P) \;\ge\; 0,
+\end{equation}
+where $\mathcal{E}_\beta(F,P) = 2\EE\|X-Y\|^\beta - \EE\|X-X'\|^\beta - \EE\|Y-Y'\|^\beta$ is the
+energy distance, with equality if and only if $F = P$.
+\end{proposition}
+
+\begin{proof}
+Expanding, $S_\beta(F) = \EE\|X-Y\|^\beta - \tfrac12\EE\|X-X'\|^\beta$ with $X,X' \sim F$ and
+$Y,Y' \sim P$, and $S_\beta(P) = \tfrac12 \EE\|Y-Y'\|^\beta$. Subtracting gives
+$\tfrac12 \mathcal{E}_\beta(F,P)$. For $\beta \in (0,2)$ the energy distance is non-negative and
+vanishes exactly when $F = P$.
+\end{proof}
+
+\noindent
+So the Bayes-optimal predictor under \eqref{eq:es} is the \emph{entire} conditional distribution of
+target representations, not a single summary of it. The centroid of \eqref{eq:centroid} is no
+longer optimal: it is strictly suboptimal whenever $P$ is non-degenerate.
+
+\begin{remark}[Squared error is the degenerate endpoint]
+\label{rem:beta2}
+At $\beta = 2$ the energy score collapses onto the mean. A direct expansion gives, for any fixed
+$y$,
+\begin{equation}
+\EE\|X-y\|_2^2 - \tfrac12 \EE\|X-X'\|_2^2 \;=\; \big\|y - \EE[X]\big\|_2^2 ,
+\end{equation}
+so $S_2(F) = \Var(P) + \|\mu_P - \mu_F\|_2^2$: the score depends on $F$ only through its mean, it
+is minimised by \emph{any} $F$ with the correct mean, and the residual $\Var(P)$ is precisely the
+irreducible term of \eqref{eq:bv}. The bias--variance decomposition we diagnosed is therefore not
+a fact about latent prediction; it is an artefact of the single choice $\beta = 2$, and every
+$\beta \in (0,2)$ escapes it.
+\end{remark}
+
+\paragraph{Estimator.}
+Only one true target $z^*$ is observed per context, which is exactly the setting a scoring rule is
+built for. With $K \ge 2$ predictor samples $\hat z_k = g_\phi(\zC, p_j, \varepsilon_k)$,
+\begin{equation}
+\widehat{\ES}_\beta = \frac{1}{K}\sum_{k=1}^{K}\|\hat z_k - z^*\|^\beta
+\;-\; \frac{1}{2K(K-1)}\sum_{k \ne \ell}\|\hat z_k - \hat z_\ell\|^\beta
+\label{eq:est}
+\end{equation}
+is unbiased already at $K = 2$. Encoders run once per batch, so the added cost is $K$ forward
+passes of the small predictor head. We default to $\beta = 1$ with
+$\|u\| \mapsto \sqrt{\|u\|^2 + \epsilon}$ for differentiability at the origin.
+
+\section{The key mechanism, and why it needs a second ingredient}
+
+\paragraph{What the scoring rule fixes.}
+Under \eqref{eq:mse}, given an encoder that keeps completions separated, the predictor
+\emph{cannot} reduce the floor $\tfrac12\alpha^2 m(m-1)\Delta^2$ by any amount; the only descent
+direction available to the model runs through the encoder, by shrinking $\Delta$. Under
+\eqref{eq:es} the predictor can descend all the way to $S_\beta(P)$ by spreading its samples over
+the modes. The model is handed a descent path that \emph{preserves} information, which the squared
+error never offers.
+
+\paragraph{What it does not fix.}
+We state plainly what a proper scoring rule alone cannot do. If the encoder merges completions,
+$P$ becomes a point mass and $S_\beta(P) \to 0 < \tfrac12\EE\|Y-Y'\|^\beta$. Collapse therefore
+remains \emph{weakly} loss-reducing. Replacing the loss removes centroid degeneracy; it does not
+by itself remove collapse pressure.
+
+\paragraph{The mechanism that makes collapse neutral.}
+The two ingredients combine. Let $\mu(x_C) = \EE[\zT^{(j)} \mid x_C]$. By the law of total
+variance,
+\begin{equation}
+\Sigma_z
+= \underbrace{\EE_{x_C}\!\big[\Cov(\zT^{(j)} \mid x_C)\big]}_{\text{within-context (ambiguity)}}
+\; + \;
+\underbrace{\Cov_{x_C}\!\big(\mu(x_C)\big)}_{\text{between-context (signal)}} .
+\label{eq:ltv}
+\end{equation}
+An anti-collapse mechanism that fixes the marginal budget holds the left-hand side constant.
+This requires a constraint that acts \emph{across} tokens: a marginal constraint such as SIGReg
+driving $\Sigma_z \approx \sigma^2 I_d$, or standardizing each target dimension over the tokens
+of a batch. Per-token LayerNorm of the targets, as in I-JEPA and data2vec, is not enough. It fixes
+$\EE\|\zT^{(j)}\|_2^2 = d$, but $\operatorname{tr}\Sigma_z = d - \|\EE\,\zT^{(j)}\|_2^2$, and a
+constant normalized vector satisfies the norm constraint with $\Sigma_z = 0$. Merging completions then no longer buys a smaller total: it can only move mass from
+the within-context term to the between-context term, which is exactly the context signal that
+condition (P) requires. Paired with a loss whose optimum is the conditional law, the escape route
+of the squared error is converted into the behaviour we want (Figure~\ref{fig:mechanism}).
+
+Note the converse, which our earlier analysis already established: a marginal constraint alone
+does not help, because it constrains only the sum in \eqref{eq:ltv} and leaves the predictor still
+regressing to the centroid of \eqref{eq:centroid}. Neither ingredient is sufficient on its own.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\small,
+  cell/.style={draw, rounded corners=2pt, minimum width=36mm, minimum height=15mm, align=center,
+               font=\scriptsize},
+  bad/.style={cell, fill=red!8, draw=red!50},
+  mid/.style={cell, fill=yellow!14, draw=yellow!60!black},
+  good/.style={cell, fill=green!12, draw=green!50!black}
+]
+
+\node[font=\footnotesize\bfseries] at (0,1.45) {MSE only};
+\node[font=\footnotesize\bfseries] at (4.3,1.45) {energy score only};
+\node[font=\footnotesize\bfseries] at (8.6,1.45) {energy score + anti-collapse};
+
+\node[bad]  (c1) at (0,0.4)   {collapse \textbf{rewarded}\\[2pt] shrinking $\Delta$ lowers the\\ irreducible floor};
+\node[mid]  (c2) at (4.3,0.4) {collapse \textbf{weakly rewarded}\\[2pt] but a lossless descent path\\ now exists via $g_\phi$};
+\node[good] (c3) at (8.6,0.4) {collapse \textbf{neutral}\\[2pt] fixed $\Sigma_z$ turns merging\\ into between-context spread};
+
+\node[bad]  at (0,-1.55)   {predictor $\to$ centroid\\[2pt] no valid completion};
+\node[good] at (4.3,-1.55) {predictor $\to$ conditional law\\[2pt] modes preserved};
+\node[good] at (8.6,-1.55) {predictor $\to$ conditional law\\[2pt] encoder keeps information};
+
+\draw[-{Stealth[length=2mm]}, thick, gray] (1.95,0.4) -- (2.35,0.4);
+\draw[-{Stealth[length=2mm]}, thick, gray] (6.25,0.4) -- (6.65,0.4);
+
+\end{tikzpicture}
+\caption{The two ingredients are complementary. Changing the loss removes centroid degeneracy but
+leaves a residual incentive to merge completions; adding a marginal variance constraint removes
+that incentive without reintroducing the centroid.}
+\label{fig:mechanism}
+\end{figure}
+
+\section{Experimental plan}
+\label{sec:plan}
+
+All runs share the baseline of Section~1: \texttt{[MASK]} tokens read by the context encoder,
+a transformer predictor, and normalized top-$K$ layer targets from the EMA encoder
+($\tau$: $0.996 \to 1$). Diagnostics run in eval mode, and the batch size and schedule are
+matched across arms.
+
+\begin{enumerate}\itemsep2pt
+\item \textbf{The objective $\times$ target grid.} Energy score ($\beta = 1$, $K = 4$) versus
+  point-predictor squared error, each with top-$K$ and with last-layer targets: four runs with
+  identical backbone, data (1M sentences), schedule (30 epochs) and seed, with frozen-backbone
+  evaluation every 5 epochs. Contrasts use paired McNemar tests on the same test examples, and the
+  interaction (does the energy score help more with last-layer targets?) uses a paired bootstrap.
+\item \textbf{A data2vec--I-JEPA ladder.} Starting from the baseline, move toward I-JEPA one
+  choice at a time: (a) last-layer targets instead of the top-$K$ average, then (b) a context
+  encoder that never sees the target span, queried by mask tokens plus positions. Rung (b) is the
+  I-JEPA-faithful variant that collapsed in our pilot. Running each rung with squared error and
+  with the energy score, and with and without a marginal-budget constraint, locates which component
+  prevents collapse. It also separates the effect of the objective from the effect of the
+  architecture.
+\item \textbf{A loss ladder on a fixed architecture.}
+  (i) point predictors: squared error, $\ell_1$, cosine --- these change only \emph{which}
+  statistic is recovered (mean, coordinate-wise median, mean direction) and are predicted
+  \emph{not} to help. The point-predictor squared error on the identical backbone (the same
+  predictor without $\varepsilon$, $K = 1$) is the primary control for every claim. The energy
+  score at $\beta = 2$ keeps $\varepsilon$ but scores only the sample mean (Remark~\ref{rem:beta2}),
+  so it is reported only as an ablation that separates the noise channel from the scoring rule;
+  (ii) energy score, $\beta \in \{0.5, 1, 1.5\}$;
+  (iii) a discrete-distributional control (InfoNCE, or cross-entropy over clustered targets).
+\item \textbf{Stratification by ambiguity.} Using the $K = 16$ MLM-oracle estimator of
+  $\widehat{\Var}(z^* \mid \zC)$ we already built, bin held-out contexts by conditional variance.
+  The theory predicts that the energy-score gain grows with the bin's variance while the
+  point-predictor arms are flat --- a sharper test than any aggregate score.
+\item \textbf{Ablation of the second ingredient.} Energy score with and without a marginal-budget
+  constraint (SIGReg, or per-dimension target standardization across tokens), reported on the
+  full five-metric protocol (MI proxy, eval-mode effective rank, cosine statistics,
+  train--validation loss, conditional variance). Per-token LayerNorm is the control: it fixes the
+  norm but not the budget.
+\item \textbf{Calibration.} Check that predicted sample dispersion tracks the oracle conditional
+  variance, and that the predictor does not ignore $\varepsilon$.
+\item \textbf{Transfer.} IMDB, SNLI, SQuAD, MTEB/FEVER, MTEB/MS~MARCO against BERT, data2vec and
+  VICReg.
+\end{enumerate}
+
+\section{Risks and honest limitations}
+
+\begin{itemize}\itemsep2pt
+\item \textbf{Posterior collapse of the noise channel.} $g_\phi$ may ignore $\varepsilon$ and
+  revert to a point predictor. The repulsion term penalises this, but it must be monitored
+  directly via sample dispersion.
+\item \textbf{Distance concentration.} At $d = 1024$ pairwise norms concentrate and the gradient
+  signal weakens. Mitigations: span-level pooled targets, a learned low-dimensional projection for
+  the score, or $\beta < 1$.
+\item \textbf{Convergence toward MLM.} Any objective that preserves a discrete set of alternatives
+  risks becoming masked language modelling in latent clothing. The contribution must therefore be
+  stated as \emph{contextualized, semantic-level targets with distributional prediction}, and
+  defended with a measurable advantage over MLM --- transfer, or robustness on
+  high-ambiguity contexts --- rather than by architectural novelty.
+\item \textbf{Scope.} This proposal concerns encoder-only models and masked-span targets. It makes
+  no claim about autoregressive LLMs, where a generative anchor already resolves ambiguity.
+\end{itemize}
+
+\section*{References}
+\begin{small}
+\noindent
+Gneiting, T. \& Raftery, A.~E. (2007). Strictly proper scoring rules, prediction, and estimation.
+\emph{JASA}, 102(477), 359--378.\\
+Sz\'ekely, G.~J. \& Rizzo, M.~L. (2013). Energy statistics: a class of statistics based on
+distances. \emph{J.\ Statistical Planning and Inference}, 143(8), 1249--1272.\\
+Balestriero, R. \& LeCun, Y. (2025). LeJEPA: Provable and scalable self-supervised learning without
+the heuristics.\\
+Baevski, A.\ et al.\ (2022). data2vec: A general framework for self-supervised learning in speech,
+vision and language. \emph{ICML}.\\
+Assran, M.\ et al.\ (2023). Self-supervised learning from images with a joint-embedding predictive
+architecture. \emph{CVPR}.\\
+LeCun, Y. (2022). A path towards autonomous machine intelligence. \emph{OpenReview preprint}.
+\end{small}
+
+\end{document}

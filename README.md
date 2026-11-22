@@ -1,21 +1,43 @@
 # Energy T-JEPA
 
 Baseline tối giản cho đề xuất *"From Centroids to Distributions: Replacing the Squared-Error
-Objective in Text JEPA"* ([Energy_T_JEPA.pdf](Energy_T_JEPA.pdf)).
+Objective in Text JEPA"* ([Energy-T-JEPA.tex](Energy-T-JEPA.tex)).
 
-T-JEPA giữ nguyên (context encoder BERT-base, target encoder, predictor nhỏ, span masking),
-chỉ thay hai thứ:
+Kiến trúc T-JEPA (mặc định):
+
+- **Context encoder** (BERT-base) đọc câu có các span target thay bằng `[MASK]`.
+- **Predictor** (transformer hẹp) nhận hidden state của encoder tại mọi vị trí, cộng biến ẩn ε,
+  và dự đoán biểu diễn target tại các vị trí bị che.
+- **Target** = EMA encoder chạy trên câu đầy đủ, trung bình top-8 layer đã LayerNorm (kiểu data2vec).
+
+Thiết kế này gần với data2vec. Khác biệt là predictor transformer riêng, biến ẩn ε và loss energy score
+(thay cho linear head và hồi quy điểm). Tinh thần JEPA được giữ: dự đoán trong không gian ẩn, có EMA teacher, có predictor.
+
+Energy T-JEPA chỉ thay hai thứ so với T-JEPA:
 
 1. **Loss**: squared error → **energy score** (β = 1, K = 4 mẫu) — eq. (5), (8).
-   β = 2 chính là MSE (Remark 1), chạy được qua `--set loss.beta=2.0`.
-2. **Predictor có kênh nhiễu ε ~ N(0, I)** để phát ra một phân phối thay vì một điểm.
+
+**Đối chứng chính** `--set loss.objective=mse`: cùng backbone (khởi tạo giống hệt), predictor **tất định**
+(bỏ ε, K = 1), loss là squared error ‖ŷ − z‖²/D. Đây là T-JEPA chuẩn với point predictor.
+`--set loss.beta=2.0` (vẫn giữ ε) chỉ là **ablation**: theo Remark 1 nó bằng squared error của *trung bình* các mẫu,
+nên nó tách vai trò của kênh nhiễu khỏi vai trò của scoring rule.
+2. **Biến ẩn ε ~ N(0, I) đưa vào predictor** (chính là z trong JEPA của LeCun), để predictor phát ra
+   một phân phối thay vì một điểm.
+
+Ablation hướng về I-JEPA: `--set model.context=visible_only` (encoder không bao giờ thấy các span target;
+predictor được hỏi bằng mask token + vị trí, ε chỉ cộng ở đó) và `model.target=last_layer`
+(layer cuối + LN không tham số) hoặc `model.target=last_layer_raw`. Trong pilot 3 epoch
+(`jepa_b1`, `jepa_b2`), biến thể `visible_only` + `last_layer` **collapse hoàn toàn trong 500 step**
+với cả MSE lẫn energy score. Bản T-JEPA với `[MASK]` + target thô (`tjepa_paper_b2`) thì collapse theo chiều ở mức câu.
 
 Hai setting chống collapse (§4):
 
 | `--setting` | Target | Gradient qua target | Regularizer |
 |---|---|---|---|
-| `ema`    | EMA encoder (τ 0.996 → 1), trung bình top-8 layer đã layer-norm (data2vec) | không (stop-grad) | — |
-| `sigreg` | chính context encoder trên câu sạch (encoder dùng chung, kiểu LeJEPA) | có | `(1−λ)·ES + λ·SIGReg`, λ = 0.05 |
+| `ema`    | EMA encoder (τ 0.996 → 1), theo `model.target` | không (stop-grad) | — |
+| `sigreg` | chính context encoder trên câu sạch, layer cuối thô (encoder dùng chung, kiểu LeJEPA) | có | `(1−λ)·ES + λ·SIGReg`, λ = 0.05 |
+
+Các run 30 epoch `ema`, `ema_beta2`, `sigreg` trong `modal_runs/results/` dùng đúng cấu hình mặc định này.
 
 ## Cấu trúc
 
@@ -23,12 +45,17 @@ Hai setting chống collapse (§4):
 configs/default.yaml   toàn bộ hyper-parameter (chung cho 2 setting)
 prepare_data.py        ~1M câu tiếng Anh từ C4 → tokenize sẵn (.npy)
 data.py                dataset, length-grouped sampler, span-mask collator
-tjepa.py               EnergyTJEPA: encoders + NoisyPredictor + EMA
+tjepa.py               EnergyTJEPA: encoders + NoisyPredictor (ε) + EMA
 energy_loss.py         energy_score(), sigreg()
 diagnostics.py         chẩn đoán collapse (eval mode, câu + mask + noise cố định)
-pretrain.py            stage 1 (+ gọi stage 2 mỗi 5 epoch)
+pretrain.py            stage 1 (+ gọi stage 2 mỗi 10 epoch)
 downstream.py          stage 2: freeze backbone, train head 5 epoch
-plot_diagnostics.py    vẽ các đường diagnostics / downstream theo thời gian
+plot_diagnostics.py    vẽ các đường diagnostics / downstream theo thời gian (nhiều run)
+analyze_run.py         3 hình phân tích cho 1 run: loss, downstream, biểu diễn
+compare_runs.py        so sánh các run khác nhau một setting (vd. K = 4 vs 8): 3 hình + bảng
+paired_test.py         kiểm định McNemar (cặp, cùng tập test) giữa 2 backbone, nhiều head seed
+run_grid.sh            lưới 2×2 {Energy T-JEPA, point MSE} × {target top-8, layer cuối} + baseline data2vec → GRID.md
+analyze_grid.py        phân tích lưới: hình, McNemar cho 4 contrast, tương tác (bootstrap), so với data2vec
 ```
 
 ## Chạy
@@ -43,18 +70,20 @@ python prepare_data.py --out_dir data/c4_sentences
 python pretrain.py --setting sigreg --probe_memory
 python pretrain.py --setting ema    --probe_memory
 
-# 2. stage 1 + stage 2 định kỳ (30 epoch, eval mỗi 5 epoch, head 5 epoch)
+# 2. stage 1 + stage 2 định kỳ (30 epoch, eval mỗi 10 epoch, head 5 epoch)
 python pretrain.py --setting ema
 python pretrain.py --setting sigreg
 python pretrain.py --setting ema --resume          # chạy tiếp từ runs/ema/last.pt
 
 # 3. vẽ
+python analyze_run.py runs/ema                     # → runs/ema/figures/fig_{loss,downstream,representation}.png
 python plot_diagnostics.py runs/ema runs/sigreg --out diagnostics.png
+python compare_runs.py runs/ema:β=1 runs/ema_beta2:β=2 --out_dir figures/beta1_vs_beta2
 ```
 
 Đổi hyper-parameter mà không sửa file: `--set optim.batch_size=640 loss.beta=0.5 eval.head=mlp`.
 
-**Batch size**: mặc định 512 cho cả hai setting (giữ bằng nhau để so sánh công bằng).
+**Batch size**: mặc định 512 cho cả hai setting (giữ bằng nhau để so sánh công bằng). Đã đo trên A100-80GB: peak 44GB (`ema`) và 68GB (`sigreg`) ở worst case L = 128.
 Setting `sigreg` tốn bộ nhớ hơn vì encoder chạy có gradient trên cả câu mask lẫn câu sạch
 (batch 2B). Theo ước lượng, 512 vừa với GPU 96GB ở worst case L = 128, nhưng hãy chạy
 `--probe_memory` trên máy thật trước để xác nhận rồi chỉnh lại nếu cần.
@@ -79,10 +108,10 @@ rồi ghép `[u, v, |u−v|, u·v]`, vì backbone chỉ được pretrain trên 
 
 | File | Nội dung |
 |---|---|
-| `logs/train.jsonl` | mỗi 50 step: `loss`, `energy_score`, `attraction`, `pair`, `disp_ratio`, `sigreg`, `pred_cos`, `target_std`, `grad_norm`, `lr`, `tau`, throughput |
+| `logs/train.jsonl` | mỗi 50 step: `loss`, `energy_score`, `attraction`, `pair`, `disp_ratio`, `sigreg`, `pred_cos`, `target_std`, `grad_norm`, `lr`, `tau`, throughput; cùng `es_b1`, `es_b2`, `attraction_b1`, `pair_b1` (score ở β = 1 và 2, bất kể β train) để so sánh giữa các β |
 | `logs/diag.jsonl` | mỗi 1000 step (eval mode, 2048 câu val cố định): loss terms + collapse stats + `collapse_flag` |
 | `logs/val.jsonl` | cuối mỗi epoch: loss trên toàn bộ tập val (mask cố định) |
-| `logs/downstream.jsonl` | epoch 0 (random init), 5, 10, …, 30: train/test/chance acc từng task |
+| `logs/downstream.jsonl` | epoch 0 (random init), 10, 20, 30: train/test/chance acc từng task |
 | `backbone_epXXX.pt` | encoder dùng cho eval (EMA: target encoder) |
 | `last.pt` | checkpoint đầy đủ để `--resume` |
 
@@ -108,7 +137,11 @@ Các thống kê được tính cho `target_tok` (không gian target mà predict
 - Khoảng cách trong energy score là RMS (‖u‖/√D). Phép scale dương này giữ nguyên
   tính strictly proper, và làm loss không phụ thuộc vào D.
 - `predictor_dropout = 0` để ε là nguồn đa dạng duy nhất của các mẫu; nhờ vậy `disp_ratio`
-  đo đúng việc predictor có dùng ε hay không.
+  đo đúng việc predictor có dùng ε hay không. Với `visible_only`, ε chỉ được cộng tại các mask token.
+- (Ablation) `visible_only` được cài bằng cách chặn attention (key) vào các span: mọi token ngữ cảnh có output
+  giống hệt khi chạy encoder trên câu đã bỏ span với `position_ids` gốc (đã kiểm, sai số ~1e-7).
+  Output tại vị trí span bị bỏ, thay bằng mask token của predictor. Mọi span được dự đoán chung
+  một lượt predictor (I-JEPA chạy predictor riêng cho từng block).
 - Masking: ~25% token thật của mỗi câu, chia thành các span không chồng nhau, độ dài span
   ~ U[1, 5]; không bao giờ mask [CLS]/[SEP]/[PAD]. RNG được seed riêng cho từng worker.
 - Chưa có trong baseline này: MI proxy, MLM-oracle conditional variance, thang loss

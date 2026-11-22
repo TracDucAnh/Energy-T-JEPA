@@ -107,7 +107,7 @@ def make_head(in_dim: int, num_labels: int, kind: str) -> nn.Module:
 
 
 def train_head(Xtr, ytr, Xte, yte, num_labels, head="linear", epochs=5, batch_size=256,
-               lr=1e-3, weight_decay=1e-4, seed=0) -> dict:
+               lr=1e-3, weight_decay=1e-4, seed=0, return_preds=False) -> dict:
     mu, sd = Xtr.mean(0), Xtr.std(0) + 1e-6          # standardize with train statistics
     Xtr, Xte = (Xtr - mu) / sd, (Xte - mu) / sd
     ytr, yte = ytr.to(Xtr.device), yte.to(Xtr.device)
@@ -131,7 +131,10 @@ def train_head(Xtr, ytr, Xte, yte, num_labels, head="linear", epochs=5, batch_si
     model.eval()
     with torch.no_grad():
         acc = lambda X, y: float((model(X).argmax(-1) == y).float().mean())
-        return dict(train_acc=acc(Xtr, ytr), test_acc=acc(Xte, yte))
+        out = dict(train_acc=acc(Xtr, ytr), test_acc=acc(Xte, yte))
+        if return_preds:                             # per-example test predictions, for paired tests
+            out["test_pred"] = model(Xte).argmax(-1).cpu()
+        return out
 
 
 def chance_accuracy(labels: torch.Tensor, num_labels: int) -> float:

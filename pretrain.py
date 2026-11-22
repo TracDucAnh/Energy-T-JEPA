@@ -68,7 +68,9 @@ def lr_at(step: int, total: int, o: dict) -> float:
 
 
 def tau_at(step: int, total: int, e: dict) -> float:
-    return e["start"] + (e["end"] - e["start"]) * min(step / max(total, 1), 1.0)
+    """Linear τ ramp over the first `ramp_frac` of training (1.0 = the whole run), then constant."""
+    ramp = max(int(e.get("ramp_frac", 1.0) * total), 1)
+    return e["start"] + (e["end"] - e["start"]) * min(step / ramp, 1.0)
 
 
 # ── training pieces ───────────────────────────────────────────────────────────
@@ -152,6 +154,31 @@ def probe_memory(model, opt, params, cfg, tokenizer, device, amp_dtype):
     print("Choose the largest batch size that stays below ~90% (leave headroom for downstream eval).")
 
 
+def benchmark(model, opt, params, loader, cfg, device, amp_dtype, num_steps, warmup=20):
+    """Time real training steps and project the duration of the full run."""
+    o = cfg["optim"]
+    torch.cuda.reset_peak_memory_stats()
+    it = iter(loader)
+    n_tok, t0 = 0, None
+    for i in range(warmup + num_steps):
+        if i == warmup:
+            torch.cuda.synchronize()
+            t0 = time.time()
+        batch = {k: v.to(device, non_blocking=True) for k, v in next(it).items()}
+        out = train_step(model, opt, params, batch, o["grad_clip"], amp_dtype, device)
+        if model.use_ema:
+            model.update_target_encoder(cfg["ema"]["start"])
+        if i >= warmup:
+            n_tok += int(batch["attention_mask"].sum())
+    torch.cuda.synchronize()
+    sec_per_step = (time.time() - t0) / num_steps
+    hours = sec_per_step * len(loader) * o["epochs"] / 3600
+    print(f"BENCH setting={cfg['setting']} batch_size={o['batch_size']} "
+          f"sec/step={sec_per_step:.3f} tok/s={n_tok / (sec_per_step * num_steps):.0f} "
+          f"steps/epoch={len(loader)} train_hours={hours:.2f} "
+          f"peak_mem_gib={torch.cuda.max_memory_allocated() / 2**30:.1f} loss={float(out['loss']):.4f}")
+
+
 # ── main ──────────────────────────────────────────────────────────────────────
 
 def main():
@@ -161,6 +188,8 @@ def main():
     p.add_argument("--out_dir", default=None, help="default: runs/<setting>")
     p.add_argument("--resume", action="store_true", help="resume from <out_dir>/last.pt")
     p.add_argument("--probe_memory", action="store_true")
+    p.add_argument("--bench_steps", type=int, default=0,
+                   help="time this many real training steps, print the projected run time, exit")
     p.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE")
     args = p.parse_args()
 
@@ -186,7 +215,8 @@ def main():
 
     d, o, lg = cfg["data"], cfg["optim"], cfg["logging"]
     mask_kw = dict(mask_token_id=tokenizer.mask_token_id, pad_token_id=tokenizer.pad_token_id,
-                   mask_ratio=d["mask_ratio"], max_span_length=d["max_span_length"])
+                   mask_ratio=d["mask_ratio"], max_span_length=d["max_span_length"],
+                   masking=d.get("masking", "span"), vocab_size=tokenizer.vocab_size)
     train_loader = make_loader(d["data_dir"], "train", o["batch_size"], num_workers=d["num_workers"],
                                seed=cfg["seed"], train=True, **mask_kw)
     val_loader = make_loader(d["data_dir"], "val", o["batch_size"], num_workers=2,
@@ -197,6 +227,9 @@ def main():
     total_steps = o["epochs"] * steps_per_epoch
     print(f"{len(train_loader.dataset):,} sentences  |  {steps_per_epoch:,} steps/epoch  "
           f"|  {total_steps:,} steps total  |  batch_size={o['batch_size']}")
+    if args.bench_steps:
+        benchmark(model, opt, params, train_loader, cfg, device, amp_dtype, args.bench_steps)
+        return
 
     logger = JsonlLogger(out_dir / "logs")
     start_epoch, step = 0, 0
@@ -270,8 +303,9 @@ def main():
         logger.write("val", dict(step=step, epoch=ep, **val))
         print(f"== epoch {ep} done  val ES {val['val/energy_score']:.4f}  "
               f"disp {val['val/disp_ratio']:.3f}", flush=True)
-        torch.save(dict(model=model.state_dict(), opt=opt.state_dict(), epoch=ep, step=step, cfg=cfg),
-                   ckpt_path)
+        tmp = ckpt_path.with_suffix(".tmp")     # write-then-rename: never leave a half-written last.pt
+        torch.save(dict(model=model.state_dict(), opt=opt.state_dict(), epoch=ep, step=step, cfg=cfg), tmp)
+        tmp.replace(ckpt_path)
         if ep % cfg["eval"]["every_epochs"] == 0 or ep == o["epochs"]:
             save_backbone(model, cfg, ep, out_dir / f"backbone_ep{ep:03d}.pt")
             downstream(model, tokenizer, cfg, device, ep, step, logger)

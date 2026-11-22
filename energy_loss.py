@@ -30,7 +30,8 @@ def energy_score(samples: torch.Tensor, target: torch.Tensor,
 
     Parameters
     ----------
-    samples : [K, N, D]  K predictor samples for N masked tokens
+    samples : [K, N, D]  K predictor samples for N masked tokens (K = 1 only for a
+                         deterministic point predictor)
     target  : [N, D]     observed target representation z*
 
     Returns
@@ -40,12 +41,14 @@ def energy_score(samples: torch.Tensor, target: torch.Tensor,
         pair       = E d(X, X')^β     (sample dispersion; 0 ⇒ predictor ignores ε)
     """
     K = samples.shape[0]
-    if K < 2:
-        raise ValueError("energy score needs at least K=2 samples")
-
     attraction = _rms_dist(samples - target.unsqueeze(0), eps).pow(beta).mean(0)   # [N]
-    i, j = torch.triu_indices(K, K, offset=1, device=samples.device)
-    pair = _rms_dist(samples[i] - samples[j], eps).pow(beta).mean(0)                # [N]
+    if K == 1:
+        # Only valid for a DETERMINISTIC predictor (point mass δ_ŷ): X = X' a.s., so the pair
+        # term is exactly 0 and ES_β reduces to ‖ŷ − z‖^β (β = 2: squared error).
+        pair = torch.zeros_like(attraction)
+    else:
+        i, j = torch.triu_indices(K, K, offset=1, device=samples.device)
+        pair = _rms_dist(samples[i] - samples[j], eps).pow(beta).mean(0)            # [N]
     score = attraction - 0.5 * pair
     return dict(score=score.mean(), attraction=attraction.mean(), pair=pair.mean())
 

@@ -1,0 +1,15 @@
+# Modal launch scripts and downloaded results (contain account-specific setup)
+modal_runs/
+
+# data, checkpoints, logs
+data/
+runs/
+*.pt
+
+# python
+__pycache__/
+*.pyc
+.venv/
+
+# plots
+*.png

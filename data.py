@@ -75,15 +75,23 @@ class SpanMaskCollator:
     Span masking: per sentence, mask ≈ mask_ratio of the real tokens (never
     [CLS]/[SEP]/[PAD]) with non-overlapping spans, length ~ U[1, max_span_length].
 
+    masking="bert" (the data2vec / BERT recipe): mask_ratio of the real tokens chosen
+    individually; of those, 80% → [MASK], 10% → a random token, 10% unchanged. All of
+    them are prediction targets (`span_mask`).
+
     The RNG is created lazily inside each DataLoader worker (seeded from
     torch.initial_seed(), which differs per worker and per epoch), so workers
     never produce identical masks. Pass `seed` for fixed masks (validation).
     """
 
     def __init__(self, mask_token_id: int, pad_token_id: int = 0, mask_ratio: float = 0.25,
-                 max_span_length: int = 5, seed: int | None = None, pad_multiple: int = 8):
+                 max_span_length: int = 5, seed: int | None = None, pad_multiple: int = 8,
+                 masking: str = "span", vocab_size: int = 30522, first_word_id: int = 999):
+        if masking not in ("span", "bert"):
+            raise ValueError(f"masking must be 'span' or 'bert', got {masking!r}")
         self.mask_token_id, self.pad_token_id = mask_token_id, pad_token_id
         self.mask_ratio, self.max_span_length = mask_ratio, max_span_length
+        self.masking, self.vocab_size, self.first_word_id = masking, vocab_size, first_word_id
         self.seed, self.pad_multiple = seed, pad_multiple
         self._rng = None
 
@@ -101,6 +109,9 @@ class SpanMaskCollator:
         if num_real < 1:
             return mask
         budget = max(1, int(round(self.mask_ratio * num_real)))
+        if self.masking == "bert":
+            mask[1 + rng.choice(num_real, size=budget, replace=False)] = True
+            return mask
         covered, tries = 0, 0
         while covered < budget and tries < 100:
             span = min(int(rng.integers(1, self.max_span_length + 1)), budget - covered)
@@ -125,31 +136,39 @@ class SpanMaskCollator:
             input_ids[i, :n] = s
             attention_mask[i, :n] = 1
             span_mask[i, :n] = torch.from_numpy(self._sample_mask(n, rng))
+        masked = input_ids.masked_fill(span_mask, self.mask_token_id)
+        if self.masking == "bert":     # 80 / 10 / 10 among the selected positions
+            u = torch.from_numpy(rng.random((B, L))).float()
+            rand_tok = torch.from_numpy(rng.integers(self.first_word_id, self.vocab_size, (B, L)))
+            masked = torch.where(span_mask & (u >= 0.8) & (u < 0.9), rand_tok, masked)
+            masked = torch.where(span_mask & (u >= 0.9), input_ids, masked)
         return dict(
             input_ids=input_ids,
-            masked_input_ids=input_ids.masked_fill(span_mask, self.mask_token_id),
+            masked_input_ids=masked,
             attention_mask=attention_mask,
             span_mask=span_mask,
         )
 
 
 def make_loader(data_dir, split, batch_size, mask_token_id, pad_token_id=0, mask_ratio=0.25,
-                max_span_length=5, num_workers=8, seed=0, train=True) -> DataLoader:
+                max_span_length=5, num_workers=8, seed=0, train=True, masking="span",
+                vocab_size=30522) -> DataLoader:
     dataset = SentenceDataset(data_dir, split)
     sampler = LengthGroupedBatchSampler(dataset.lengths, batch_size, shuffle=train,
                                         drop_last=train, seed=seed)
     collator = SpanMaskCollator(mask_token_id, pad_token_id, mask_ratio, max_span_length,
-                                seed=None if train else seed)
+                                seed=None if train else seed, masking=masking, vocab_size=vocab_size)
     return DataLoader(dataset, batch_sampler=sampler, collate_fn=collator,
                       num_workers=num_workers, pin_memory=True,
                       persistent_workers=train and num_workers > 0)
 
 
 def fixed_batches(data_dir, split, num_sentences, batch_size, mask_token_id, pad_token_id=0,
-                  mask_ratio=0.25, max_span_length=5, seed=0) -> list[dict]:
+                  mask_ratio=0.25, max_span_length=5, seed=0, masking="span", vocab_size=30522) -> list[dict]:
     """The first `num_sentences` sentences with fixed masks, for eval-mode diagnostics over time."""
     dataset = SentenceDataset(data_dir, split)
-    collator = SpanMaskCollator(mask_token_id, pad_token_id, mask_ratio, max_span_length, seed=seed)
+    collator = SpanMaskCollator(mask_token_id, pad_token_id, mask_ratio, max_span_length, seed=seed,
+                                masking=masking, vocab_size=vocab_size)
     n = min(num_sentences, len(dataset))
     return [collator([dataset[i] for i in range(s, min(s + batch_size, n))])
             for s in range(0, n, batch_size)]
