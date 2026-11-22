@@ -205,7 +205,10 @@ runs/grid/
     ├── fig_grid_training.png
     ├── fig_grid_downstream.png
     ├── fig_vs_d2v_training.png
-    └── fig_vs_d2v_downstream.png
+    ├── fig_vs_d2v_downstream.png
+    ├── fig_ema_vs_sigreg_{training,downstream}.png
+    ├── fig_points.png                 point cloud: data2vec + 3 bản target top-8 (plot_point_clouds.py)
+    └── fig_points_last.png            point cloud: data2vec + 3 bản target layer cuối
 ```
 
 ## 7. Đọc báo cáo (`report/report.md`)
@@ -264,6 +267,15 @@ Loss của data2vec (Smooth L1 trên target của nó) **không so được** v�
 - `fig_ema_vs_sigreg_downstream.png`: accuracy theo epoch cộng panel Δ (SIGReg − EMA) ở epoch 30.
 
 Dòng đáng xem nhất là `es_last` so với `es_last_sigreg`. Nếu nhánh EMA sập (`collapse` khác "no collapse", accuracy gần mức chance) còn nhánh SIGReg thì không, đó là bằng chứng cho §4 của đề cương.
+
+### Point cloud (`plot_point_clouds.py`, chạy tự động sau phân tích)
+
+**`report/fig_points.png`** đặt 4 mô hình cạnh nhau: **data2vec · T-JEPA MSE · Energy T-JEPA EMA · Energy T-JEPA SIGReg**, ba bản sau dùng target top-8.
+**`report/fig_points_last.png`** là ảnh song song cùng bố cục, với ba bản dùng **target layer cuối**. Cột data2vec giữ nguyên làm mốc chung.
+- **Hàng 1:** embedding layer cuối của từng token (khoảng 25k token từ 1000 câu val cố định), tô màu theo loại từ.
+- **Hàng 2:** vector câu (mean-pool, đúng feature dùng cho downstream) của 4000 câu AG News test cân bằng, tô màu theo chủ đề, kèm độ chính xác 10-NN theo chủ đề.
+
+Embedding được L2-normalize rồi chiếu PCA, mỗi hàng dùng chung một trục. Mô hình sập hoàn toàn hiện ra thành một chấm, sập theo chiều thành vài cụm hoặc vệt; mô hình tốt thành đám mây rộng có cấu trúc. Mỗi panel ghi tỉ lệ phương sai PC1/PC2, tổng phương sai, effective rank và cos trung bình.
 
 **Mã hoá màu:** màu là loss / cơ chế chống sập (xanh dương = energy score + EMA, vàng cam = energy score + SIGReg, cam = MSE, xanh lá = data2vec). Kiểu nét và marker là target (nét liền ● = top-8, nét đứt ■ = layer cuối, ◆ = target của data2vec).
 

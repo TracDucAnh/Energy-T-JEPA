@@ -59,6 +59,7 @@ compare_runs.py        so sánh các run khác nhau một setting (vd. K = 4 vs 
 paired_test.py         kiểm định McNemar (cặp, cùng tập test) giữa 2 backbone, nhiều head seed
 run_grid.sh            lưới 2×2 {Energy T-JEPA, point MSE} × {top-8, layer cuối} + EMA vs SIGReg + data2vec; nhiều GPU/máy → GRID.md
 analyze_grid.py        phân tích lưới: hình, McNemar, tương tác (bootstrap), so với data2vec, EMA vs SIGReg
+plot_point_clouds.py   1 ảnh point cloud token + câu: data2vec, T-JEPA MSE, Energy T-JEPA EMA / SIGReg
 ```
 
 ## Chạy

@@ -167,7 +167,8 @@ analyze() {
   local first_gpu=${GPUS%%,*}
   CUDA_VISIBLE_DEVICES=$first_gpu $PYTHON analyze_grid.py preds --grid_dir "$GRID_DIR"
   $PYTHON analyze_grid.py report --grid_dir "$GRID_DIR"
-  log "report: $GRID_DIR/report/report.md"
+  CUDA_VISIBLE_DEVICES=$first_gpu $PYTHON plot_point_clouds.py --grid_dir "$GRID_DIR"
+  log "report: $GRID_DIR/report/report.md (+ point clouds: $GRID_DIR/report/fig_points{,_last}.png)"
 }
 
 if [ "$ANALYZE_ONLY" = 1 ]; then
