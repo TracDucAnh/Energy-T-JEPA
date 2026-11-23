@@ -73,7 +73,8 @@ eval:
   every_epochs: 10          # frozen-backbone downstream eval → logs/downstream.jsonl
   at_start: true            # also evaluate the random-init backbone (epoch 0)
   encoder: target           # target | context (identical for sigreg)
-  tasks: [sst2, ag_news, snli]
+  # token: pos, ner · GLUE dev: cola, sst2, mrpc, stsb, qqp, mnli (→ mnli_m, mnli_mm), qnli, rte · QA: squad
+  tasks: [pos, ner, cola, sst2, mrpc, stsb, qqp, mnli, qnli, rte, squad]
   head: linear              # linear | mlp
   epochs: 5
   batch_size: 256
@@ -82,3 +83,7 @@ eval:
   max_length: 128
   encode_batch_size: 1024
   cache_dir: data/downstream_cache
+  squad_epochs: 2            # linear start/end head on the frozen encoder (streamed)
+  squad_doc_stride: 32       # sliding-window overlap (tokens); the backbone has 128 positions
+  squad_max_query: 48        # question tokens kept
+  squad_batch_size: 256

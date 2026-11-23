@@ -10,6 +10,7 @@ Thí nghiệm này trả lời hai câu hỏi trên **cùng một backbone**:
 | **Energy T-JEPA** (β = 1, K = 4, có ε) | `es_top8` | `es_last` |
 | **T-JEPA, point MSE** (không ε, K = 1) | `mse_top8` | `mse_last` |
 | **Energy T-JEPA, SIGReg** (không EMA) | `es_top8_sigreg` | `es_last_sigreg` |
+| **Context visible-only** (kiểu I-JEPA), Energy / MSE | `es_top8_vis` / `mse_top8_vis` | |
 | **data2vec** (baseline, xem bên dưới) | `d2v` | |
 
 Mọi thứ khác giống hệt nhau giữa các nhánh của lưới 2×2:
@@ -17,9 +18,17 @@ Mọi thứ khác giống hệt nhau giữa các nhánh của lưới 2×2:
 - EMA τ 0.996 → 1;
 - 1 triệu câu C4 và seed 0;
 - 30 epoch, batch 512;
-- downstream (SST-2, AG News, SNLI; backbone đóng băng + linear probe 5 epoch) **mỗi 5 epoch**, tính cả epoch 0.
+- downstream **mỗi 5 epoch**, tính cả epoch 0: POS, NER, GLUE (CoLA, SST-2, MRPC, STS-B, QQP, MNLI-m/mm, QNLI, RTE) và SQuAD, với backbone đóng băng và head tuyến tính (chi tiết trong README).
 
 Target `last_layer` là layer cuối của EMA encoder cộng LayerNorm không tham số.
+
+### Hai nhánh visible-only: context đúng kiểu JEPA
+
+`es_top8_vis` và `mse_top8_vis` giống hệt `es_top8` / `mse_top8` (target top-8, EMA, cùng loss), **chỉ khác phía context**:
+- **encoder không bao giờ thấy span bị che**: span bị loại khỏi attention, chứ không thay bằng `[MASK]`;
+- **predictor được hỏi bằng mask token học được cộng vị trí** tại mỗi vị trí bị che; với Energy T-JEPA, ε chỉ được cộng ở đó.
+
+Pilot 3 epoch với visible-only + target layer cuối đã sập. Hai nhánh này kiểm tra visible-only khi có target top-8 và lịch 30 epoch đầy đủ.
 
 ### Hai nhánh SIGReg: Energy T-JEPA không dùng EMA
 
@@ -58,6 +67,7 @@ Phần dùng chung với mọi nhánh: backbone BERT-base, 1M câu C4, AdamW lr 
   - Nếu `mse_last` sập còn `es_last` không, thì chính loss đã thay được "bộ ổn định" của data2vec.
   - Nếu cả hai `*_last` đều sập, thì top-8 là yếu tố chống sập và nên được báo cáo như vậy.
 - **H4 (so với data2vec):** `es_top8` và `es_last` so với `d2v`, về biểu diễn (rank, participation ratio, cos) và downstream.
+- **H6 ([MASK] hay visible-only):** `es_top8_vis` so với `es_top8`, và `mse_top8_vis` so với `mse_top8`. Nếu bản visible-only không sập và downstream ngang hoặc tốt hơn, mô hình có thể chuyển sang context thuần JEPA mà vẫn ổn định.
 - **H5 (EMA vs SIGReg):** §4 của đề cương dự đoán rằng chỉ ràng buộc ngân sách biên (SIGReg) mới biến collapse thành trung tính. Trường hợp quyết định là target layer cuối: nếu `es_last` (EMA) sập mà `es_last_sigreg` không, đó là bằng chứng trực tiếp cho §4.
 
 ## 1. Yêu cầu
@@ -136,7 +146,7 @@ Các biến môi trường tuỳ chọn:
 | Biến | Mặc định | Ý nghĩa |
 |---|---|---|
 | `GPUS` | `0` | GPU của máy này, phân tách bằng dấu phẩy |
-| `ARMS` | `es_top8_sigreg es_last_sigreg es_top8 es_last mse_top8 mse_last d2v` | các nhánh và thứ tự ưu tiên |
+| `ARMS` | `es_top8_sigreg es_last_sigreg es_top8 es_last es_top8_vis mse_top8 mse_last mse_top8_vis d2v` | các nhánh và thứ tự ưu tiên |
 | `NUM_NODES`, `NODE_RANK` | `1`, `0` | chia tĩnh nhánh giữa các máy (cách B) |
 | `ANALYZE_ONLY` | `0` | `1` = chỉ chạy phân tích |
 | `GRID_DIR` | `runs/grid` | thư mục output (cách A: phải nằm trên ổ chung) |
@@ -168,14 +178,15 @@ Trên A100-80GB (đo trên Modal):
 
 Bảy lần eval downstream thêm khoảng 10 phút mỗi nhánh.
 
-| Cấu hình (7 nhánh, hàng đợi chung) | Thời gian ước tính |
+| Cấu hình (9 nhánh, hàng đợi chung) | Thời gian ước tính, chưa tính benchmark mới |
 |---|---|
-| 1 máy × 1 A100 | khoảng 19–20 giờ |
-| 1 máy × 4 A100 | khoảng 6 giờ |
-| 2 máy × 4 A100 (8 GPU) | khoảng 3,6–4 giờ (bị giới hạn bởi nhánh SIGReg dài nhất) |
-| 4 máy × 2 A100 (8 GPU) | khoảng 3,6–4 giờ |
+| 1 máy × 1 A100 | khoảng 24–25 giờ |
+| 1 máy × 4 A100 | khoảng 7–8 giờ |
+| 2 máy × 4 A100 (8 GPU) | khoảng 5–6 giờ |
+| 3 máy × 3 A100 (9 GPU) | khoảng 3,6–4 giờ (bị giới hạn bởi nhánh SIGReg dài nhất) |
 
-Từ 7 GPU trở lên thì không nhanh thêm, vì mỗi nhánh chạy trên một GPU. Thời gian khi đó bằng nhánh dài nhất.
+Từ 9 GPU trở lên thì không nhanh thêm, vì mỗi nhánh chạy trên một GPU. Thời gian khi đó bằng nhánh dài nhất.
+Bộ benchmark mới (POS, NER, GLUE, SQuAD) cộng thêm khoảng 8–10 phút cho mỗi lần eval, tức khoảng 1 giờ mỗi nhánh.
 
 GPU khác thì tỉ lệ theo throughput: `train.log` in ra `tok/s` mỗi 50 step; A100 đạt khoảng 92k tok/s.
 
@@ -193,7 +204,7 @@ Dòng `[diag] … ⚠ POSSIBLE COLLAPSE` chỉ là cảnh báo heuristic: một 
 
 ```
 runs/grid/
-├── es_top8/  mse_top8/  es_last/  mse_last/  d2v/  es_top8_sigreg/  es_last_sigreg/
+├── es_top8/  mse_top8/  es_last/  mse_last/  d2v/  es_top8_sigreg/  es_last_sigreg/  es_top8_vis/  mse_top8_vis/
 │   ├── train.log                     stdout của pretrain.py
 │   ├── config.yaml                   cấu hình đầy đủ của nhánh
 │   ├── logs/{train,val,diag,downstream}.jsonl
@@ -277,9 +288,15 @@ Dòng đáng xem nhất là `es_last` so với `es_last_sigreg`. Nếu nhánh EM
 
 Embedding được L2-normalize rồi chiếu PCA, mỗi hàng dùng chung một trục. Mô hình sập hoàn toàn hiện ra thành một chấm, sập theo chiều thành vài cụm hoặc vệt; mô hình tốt thành đám mây rộng có cấu trúc. Mỗi panel ghi tỉ lệ phương sai PC1/PC2, tổng phương sai, effective rank và cos trung bình.
 
-**Mã hoá màu:** màu là loss / cơ chế chống sập (xanh dương = energy score + EMA, vàng cam = energy score + SIGReg, cam = MSE, xanh lá = data2vec). Kiểu nét và marker là target (nét liền ● = top-8, nét đứt ■ = layer cuối, ◆ = target của data2vec).
+**Bảng 7 — [MASK] so với visible-only** (H6), chỉ có khi các nhánh `*_vis` đã chạy:
+- trạng thái cuối và điểm benchmark của `es_top8`, `es_top8_vis`, `mse_top8`, `mse_top8_vis`;
+- kiểm định ghép cặp visible-only vs [MASK] cho từng loss.
+
+Hình: `fig_mask_vs_visible_training.png` (chẩn đoán collapse) và `fig_mask_vs_visible_downstream.png` (điểm theo epoch, cộng panel Δ).
+
+**Mã hoá màu:** màu là loss / cơ chế chống sập (xanh dương = energy score + EMA, vàng cam = energy score + SIGReg, cam = MSE, xanh lá = data2vec). Kiểu nét và marker là target (nét liền ● = top-8, nét đứt ■ = layer cuối, ◆ = target của data2vec, nét chấm ▲ = top-8 với context visible-only).
 
 ## 8. Giới hạn
 
-- Mỗi nhánh chạy **một seed**. Từ kinh nghiệm các run trước, hai run gần như tương đương có thể lệch khoảng 2 điểm trên SST-2. Kết luận chắc chắn nhất đến từ các khác biệt lớn (collapse hay không) và từ AG News/SNLI, vì hai tập test này lớn.
+- Mỗi nhánh chạy **một seed**. Từ kinh nghiệm các run trước, hai run gần như tương đương có thể lệch khoảng 2 điểm trên SST-2. Kết luận chắc chắn nhất đến từ các khác biệt lớn (collapse hay không) và từ các tập test lớn (MNLI, QQP, QNLI, POS, NER, SQuAD). RTE (277), MRPC (408) và CoLA (1.043) có tập test nhỏ.
 - Kiểm định McNemar chỉ tính độ không chắc chắn của tập test và của linear probe, chưa tính độ biến thiên giữa các seed pretrain. Muốn tính thêm, chạy lại cả lưới với `EXTRA="seed=1"` và `GRID_DIR=runs/grid_s1`.
