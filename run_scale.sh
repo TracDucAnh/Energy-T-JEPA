@@ -183,7 +183,7 @@ from downstream import load_task
 cfg = yaml.safe_load(open("configs/default.yaml"))
 tok = BertTokenizerFast.from_pretrained(cfg["data"]["tokenizer"])
 for t in cfg["eval"]["tasks"]:
-    load_task(t, tok, cfg["eval"]["max_length"], sys.argv[1])
+    load_task(t, tok, cfg["eval"]["max_length"], sys.argv[1], cfg["eval"])
 (Path(sys.argv[1]) / "READY").touch()
 print("downstream cache ready:", sys.argv[1])
 EOF

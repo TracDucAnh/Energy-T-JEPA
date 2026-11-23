@@ -15,7 +15,8 @@ data:
 
 model:
   family: tjepa              # tjepa (Energy T-JEPA, T-JEPA MSE, data2vec) | bert_mlm | infonce
-  max_length: 128           # BERT position embeddings (sentences, p99 ≪ 128)
+  max_length: 128           # BERT position embeddings (C4 sentences: p99 ≈ 70 tokens; ~0.01% are
+                            # truncated). The reference code and the paper use 256.
   predictor_dim: 384        # D/2 bottleneck
   predictor_layers: 4
   predictor_heads: 6

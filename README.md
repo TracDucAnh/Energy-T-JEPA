@@ -66,7 +66,7 @@ pip install -r requirements.txt
 # 0. dữ liệu: 1M câu train + 20k câu val (stream C4, khoảng 10 phút)
 python prepare_data.py --out_dir data/c4_sentences
 
-# 1. kiểm tra batch size vừa GPU (worst case: mọi câu dài max_length=128)
+# 1. kiểm tra batch size vừa GPU (worst case: mọi câu dài bằng câu dài nhất của corpus, tối đa max_length=128)
 python pretrain.py --setting ema --probe_memory
 
 # 2. stage 1 + stage 2 định kỳ (30 epoch, eval mỗi 10 epoch, head 5 epoch)
@@ -81,7 +81,7 @@ python compare_runs.py runs/ema:β=1 runs/ema_beta2:β=2 --out_dir figures/beta1
 
 Đổi hyper-parameter mà không sửa file: `--set optim.batch_size=640 loss.beta=0.5 eval.head=mlp`.
 
-**Batch size**: mặc định 512. Đã đo trên A100-80GB: peak khoảng 44GB ở worst case L = 128. Nên chạy `--probe_memory` trên máy thật trước.
+**Batch size**: mặc định 512. Đã đo trên A100-80GB: peak khoảng 44GB ở worst case L = 128. `max_length` = 128 (code tham chiếu và paper dùng 256; câu C4 có p99 khoảng 70 token nên gần như không khác). Nên chạy `--probe_memory` trên máy thật trước.
 
 ### Stage 2 riêng lẻ
 

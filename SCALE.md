@@ -30,10 +30,10 @@ Các biến ở đầu `run_scale.sh`; mỗi biến đổi được qua biến m
 | `NUM_TRAIN_SENTENCES` | `1000000` | **số câu pretrain**. Đổi biến này là mọi nhánh cùng dùng budget mới; thư mục được đặt theo cỡ corpus: 1M → `data/c4_sentences_1M`, `runs/scale_1M`, `results/scale_1M`; 10M → `…_10M` |
 | `EPOCHS` | `50` | số epoch pretrain |
 | `BATCH_SIZE` | `1024` | batch **hiệu dụng** (mỗi bước optimizer) |
-| `GRAD_ACCUM` | `auto` | chọn tự động số micro-batch nhỏ nhất vừa bộ nhớ (thử 1, 2, 4… với batch xấu nhất là mọi câu dài 128 token); hoặc đặt một số nguyên |
+| `GRAD_ACCUM` | `auto` | chọn tự động số micro-batch nhỏ nhất vừa bộ nhớ (thử 1, 2, 4… với batch xấu nhất là mọi câu dài bằng câu dài nhất của corpus, tối đa 128 token); hoặc đặt một số nguyên |
 | `EVAL_EVERY` | `10` | đánh giá benchmark mỗi 10 epoch (epoch 0, 10, …, 50) |
 
-Chung cho mọi nhánh: backbone BERT-base, seed 0, AdamW (lr 2e-4, cosine, warmup 3500 step), độ dài tối đa 128. Các siêu tham số **không được tinh chỉnh riêng** cho từng phương pháp.
+Chung cho mọi nhánh: backbone BERT-base, seed 0, AdamW (lr 2e-4, cosine, warmup 3500 step), độ dài tối đa 128 token (code tham chiếu và paper dùng 256; câu C4 có p99 khoảng 70 token nên gần như không khác). Các siêu tham số **không được tinh chỉnh riêng** cho từng phương pháp.
 
 Lưu ý về InfoNCE: khi có accumulation, negatives chỉ lấy trong micro-batch, nên số negative bằng `BATCH_SIZE / grad_accum`. Dòng `batch_size=… = a × m` trong `train.log` cho biết số này.
 

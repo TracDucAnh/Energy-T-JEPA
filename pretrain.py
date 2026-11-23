@@ -30,7 +30,7 @@ from transformers import BertTokenizerFast
 
 from baselines import BertMLM, InfoNCE
 from centroid import centroid_stats, load_probe
-from data import SpanMaskCollator, fixed_batches, make_loader
+from data import SentenceDataset, SpanMaskCollator, fixed_batches, make_loader
 from diagnostics import evaluate_val_loss, run_diagnostics
 from downstream import evaluate_backbone
 from tjepa import EnergyTJEPA
@@ -122,9 +122,14 @@ def train_step(model, opt, params, batch, grad_clip, amp_dtype, device):
     return out
 
 
+def worst_case_length(cfg) -> int:
+    """The longest a batch can be: the longest training sentence (at most max_length)."""
+    return min(cfg["model"]["max_length"], int(SentenceDataset(cfg["data"]["data_dir"], "train").lengths.max()))
+
+
 def _worst_case_batch(cfg, tokenizer, n, device):
-    """n sentences of the maximum length, masked like the training data."""
-    d, L = cfg["data"], cfg["model"]["max_length"]
+    """n sentences of worst_case_length, masked like the training data."""
+    d, L = cfg["data"], worst_case_length(cfg)
     collator = SpanMaskCollator(tokenizer.mask_token_id, tokenizer.pad_token_id, d["mask_ratio"],
                                 d["max_span_length"], seed=0, masking=d.get("masking", "span"),
                                 vocab_size=tokenizer.vocab_size)
@@ -134,7 +139,7 @@ def _worst_case_batch(cfg, tokenizer, n, device):
 
 
 def find_grad_accum(model, params, cfg, tokenizer, device, amp_dtype, headroom=0.85) -> int:
-    """Smallest accumulation factor whose worst-case micro-batch (every sentence max_length long)
+    """Smallest accumulation factor whose worst-case micro-batch (every sentence as long as the longest)
     fits in `headroom` of the GPU memory; the effective batch stays optim.batch_size."""
     if torch.device(device).type != "cuda":
         return 1
@@ -193,8 +198,8 @@ def check_collapse(stats: dict, ref: dict, frac: float = 0.25) -> bool:
 
 
 def probe_memory(model, opt, params, cfg, tokenizer, device, amp_dtype):
-    """Run full train steps on worst-case (max_length) batches with growing batch size."""
-    L = cfg["model"]["max_length"]
+    """Run full train steps on worst-case batches (every sentence as long as the longest) with growing batch size."""
+    L = worst_case_length(cfg)
     collator = SpanMaskCollator(tokenizer.mask_token_id, tokenizer.pad_token_id,
                                 cfg["data"]["mask_ratio"], cfg["data"]["max_span_length"], seed=0)
     total = torch.cuda.get_device_properties(device).total_memory / 2**30
