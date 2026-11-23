@@ -21,10 +21,10 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import yaml
 
-from analyze_run import C1, C2, C3, C4, INK, MUTED, NOISE_ES, TASK_NAMES, col, legend, read_jsonl, smooth, style
+from analyze_run import (C1, C2, C3, C4, INK, MUTED, NOISE_ES, METRIC_NAMES, TASK_NAMES, ci95_score, col, legend,
+                         read_jsonl, score, small_multiples, smooth, style, tasks_in)
 
 RUN_COLORS = [C1, C2, C3, C4]      # fixed categorical order: run i always gets slot i
-TEST_SIZES = {"sst2": 872, "ag_news": 7600, "snli": 9824}
 
 
 B1_KEYS = {"energy_score": "es_b1", "attraction": "attraction_b1", "pair": "pair_b1", "disp_ratio": "disp_b1"}
@@ -148,32 +148,36 @@ def fig_representation(runs, out):
 
 
 def fig_downstream(runs, tasks, out):
-    fig, axes = plt.subplots(1, len(tasks) + 1, figsize=(4.4 * (len(tasks) + 1), 4.4))
+    """One panel per test set (score over epochs, 95% CI for accuracy) + a Δ panel (last run − first run)."""
+    fig, axes = small_multiples(len(tasks) + 1)
     for ax, t in zip(axes, tasks):
         for k, r in enumerate(runs):
-            xs = [d["epoch"] + 0.4 * (k - (len(runs) - 1) / 2) for d in r["down"]]   # dodge overlapping bars
-            ys = [d[f"{t}/test_acc"] for d in r["down"]]
-            ax.errorbar(xs, ys, yerr=[ci95(y, TEST_SIZES[t]) for y in ys], fmt="o-", color=r["color"], lw=1.6,
-                        ms=4, capsize=3, label=r["label"])
-        style(ax, f"{TASK_NAMES[t]} test accuracy (± 95% CI)")
-        legend(ax, loc="lower right")
+            recs = [d for d in r["down"] if score(d, t) is not None]
+            xs = [d["epoch"] + 0.4 * (k - (len(runs) - 1) / 2) for d in recs]   # dodge overlapping bars
+            ys = [score(d, t) for d in recs]
+            err = [ci95_score(d, t) for d in recs]
+            if recs and all(e is not None for e in err):
+                ax.errorbar(xs, ys, yerr=err, fmt="o-", color=r["color"], lw=1.6, ms=4, capsize=3, label=r["label"])
+            else:
+                ax.plot(xs, ys, "o-", color=r["color"], lw=1.6, ms=4, label=r["label"])
+        style(ax, f"{TASK_NAMES[t]} — {METRIC_NAMES[t]}")
+    legend(axes[0], loc="lower right")
 
-    # Δ panel: x = task, color = the compared run (same encoding as every other panel), marker = eval epoch
+    # Δ panel: x = task, color = the compared run, marker = eval epoch; CI only for accuracy (else: paired_test.py)
     ax = axes[-1]
     base = {d["epoch"]: d for d in runs[0]["down"]}
     r = runs[-1]
-    epochs = [d["epoch"] for d in r["down"] if d["epoch"] in base and d["epoch"] > 0]
-    for k, (ep, marker) in enumerate(zip(epochs, "osD^v")):
+    epochs = [d["epoch"] for d in r["down"] if d["epoch"] in base and d["epoch"] > 0][-3:]
+    for k, (ep, marker) in enumerate(zip(epochs, "osD")):
         d = next(x for x in r["down"] if x["epoch"] == ep)
-        xs = [j + 0.18 * (k - (len(epochs) - 1) / 2) for j in range(len(tasks))]
-        ys = [100 * (d[f"{t}/test_acc"] - base[ep][f"{t}/test_acc"]) for t in tasks]
-        err = [100 * math.hypot(ci95(d[f"{t}/test_acc"], TEST_SIZES[t]), ci95(base[ep][f"{t}/test_acc"], TEST_SIZES[t]))
-               for t in tasks]
-        ax.errorbar(xs, ys, yerr=err, fmt=marker, color=r["color"], ms=5, capsize=3, label=f"epoch {ep}")
+        pts = [(j, 100 * (score(d, t) - score(base[ep], t)), ci95_score(d, t), ci95_score(base[ep], t))
+               for j, t in enumerate(tasks) if score(d, t) is not None and score(base[ep], t) is not None]
+        xs = [p[0] + 0.18 * (k - (len(epochs) - 1) / 2) for p in pts]
+        err = [100 * math.hypot(p[2], p[3]) if p[2] is not None and p[3] is not None else 0 for p in pts]
+        ax.errorbar(xs, [p[1] for p in pts], yerr=err, fmt=marker, color=r["color"], ms=5, capsize=3, label=f"epoch {ep}")
     ax.axhline(0, color=MUTED, lw=1)
-    ax.set_xticks(range(len(tasks)), [TASK_NAMES[t] for t in tasks])
-    ax.set_xlim(-0.6, len(tasks) - 0.4)
-    style(ax, f"Δ accuracy ({r['label']} − {runs[0]['label']}), points ± 95% CI", xlabel="task")
+    ax.set_xticks(range(len(tasks)), [TASK_NAMES[t] for t in tasks], rotation=45, ha="right")
+    style(ax, f"Δ score ({r['label']} − {runs[0]['label']}), points", xlabel="")
     if epochs:
         legend(ax, loc="best")
     fig.tight_layout()
@@ -195,6 +199,10 @@ def summary(runs, tasks) -> str:
         vals = [x[key] for x in r[source] if key in x and x[field] <= point]
         return vals[-1] if vals else float("nan")
 
+    def at_score(r, point, t):
+        recs = [x for x in r["down"] if point is not None and x["epoch"] <= point and score(x, t) is not None]
+        return score(recs[-1], t) if recs else float("nan")
+
     def median(xs):
         xs = sorted(xs)
         return xs[len(xs) // 2] if xs else float("nan")
@@ -214,8 +222,8 @@ def summary(runs, tasks) -> str:
             (f"sentence cos @ step {sd}", lambda r: f"{at(r, 'diag', 'step', sd, 'backbone_sent/cos'):.3f}"),
             ("throughput, tok/s (median)", lambda r: f"{median([x['tok_per_s'] for x in r['train']]):,.0f}")]
     for t in tasks:
-        rows.append((f"{TASK_NAMES[t]} test acc @ epoch {ed}",
-                     lambda r, t=t: f"{at(r, 'down', 'epoch', ed, f'{t}/test_acc'):.4f}"))
+        rows.append((f"{TASK_NAMES[t]} {METRIC_NAMES[t]} @ epoch {ed}",
+                     lambda r, t=t: f"{at_score(r, ed, t):.4f}"))
     lines = ["| metric | " + " | ".join(r["label"] for r in runs) + " |", "|---|" + "---|" * len(runs)]
     lines += [f"| {name} | " + " | ".join(fn(r) for r in runs) + " |" for name, fn in rows]
     return "\n".join(lines)
@@ -228,7 +236,7 @@ def main():
     args = p.parse_args()
 
     runs = [load(spec, i) for i, spec in enumerate(args.runs)]
-    tasks = [t for t in TASK_NAMES if all(f"{t}/test_acc" in r["down"][0] for r in runs if r["down"])]
+    tasks = [t for t in TASK_NAMES if all(t in tasks_in(r["down"][0]) for r in runs if r["down"])]
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     fig_loss(runs, out / "cmp_loss.png")

@@ -7,6 +7,9 @@
 #   Energy T-JEPA, EMA   es_top8                    es_last          (β = 1, K = 4, noisy predictor)
 #   T-JEPA, point MSE    mse_top8                   mse_last         (same backbone, no ε, K = 1)
 #   Energy T-JEPA, SIGReg es_top8_sigreg            es_last_sigreg   (shared encoder, no EMA, + λ·SIGReg)
+#   visible-only context  es_top8_vis / mse_top8_vis                  (I-JEPA style: the encoder never sees the
+#                                                                      masked spans; the predictor is queried by
+#                                                                      mask token + position; top-8 targets, EMA)
 #
 # plus the baseline `d2v`: data2vec as in the paper (linear head, Smooth L1 β = 4, targets = FFN
 # output before the last residual of the top-10 blocks, BERT masking 15% with 80/10/10, EMA
@@ -45,7 +48,7 @@ PYTHON=${PYTHON:-python}
 HOST=$(hostname)
 
 # longest arms first (SIGReg backpropagates through the target pass), so the queue packs well
-read -ra ARMS <<< "${ARMS:-es_top8_sigreg es_last_sigreg es_top8 es_last mse_top8 mse_last d2v}"
+read -ra ARMS <<< "${ARMS:-es_top8_sigreg es_last_sigreg es_top8 es_last es_top8_vis mse_top8 mse_last mse_top8_vis d2v}"
 COMMON="data.data_dir=$DATA_DIR eval.cache_dir=$CACHE_DIR optim.epochs=30 eval.every_epochs=5 \
 eval.at_start=true model.context=with_mask_tokens"
 ES="loss.objective=energy loss.beta=1.0 loss.num_samples=4"
@@ -63,6 +66,8 @@ arm_overrides() {
     es_last|es_last_sigreg) echo "$ES model.target=last_layer" ;;
     mse_top8) echo "loss.objective=mse model.target=data2vec" ;;
     mse_last) echo "loss.objective=mse model.target=last_layer" ;;
+    es_top8_vis)  echo "$ES model.target=data2vec model.context=visible_only" ;;   # overrides COMMON's context
+    mse_top8_vis) echo "loss.objective=mse model.target=data2vec model.context=visible_only" ;;
     d2v)      echo "model.predictor=linear loss.objective=smooth_l1 loss.smooth_l1_beta=4.0 \
 model.target=data2vec_ffn model.target_top_k=10 data.masking=bert data.mask_ratio=0.15 \
 ema.start=0.999 ema.end=0.9999 ema.ramp_frac=0.1" ;;

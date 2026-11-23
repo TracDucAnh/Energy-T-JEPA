@@ -12,6 +12,9 @@ import argparse
 import json
 from pathlib import Path
 
+from analyze_run import METRIC_NAMES, TASK_NAMES, score, tasks_in
+from analyze_run import chance as chance_of
+
 import matplotlib
 
 matplotlib.use("Agg")
@@ -73,7 +76,8 @@ def main():
                          train=read_jsonl(logs / "train.jsonl"), val=read_jsonl(logs / "val.jsonl"),
                          diag=read_jsonl(logs / "diag.jsonl"), down=read_jsonl(logs / "downstream.jsonl")))
 
-    tasks = sorted({k.split("/")[0] for run in runs for rec in run["down"] for k in rec if k.endswith("/test_acc")})
+    present = {t for run in runs for rec in run["down"] for t in tasks_in(rec)}
+    tasks = [t for t in TASK_NAMES if t in present]
     n = len(PANELS) + len(tasks)
     cols = 4
     rows = -(-n // cols)
@@ -97,17 +101,18 @@ def main():
 
     for ax, task in zip(axes[len(PANELS):], tasks):
         for run in runs:
-            xs, ys = series(run["down"], "epoch", f"{task}/test_acc")
+            recs = [d for d in run["down"] if score(d, task) is not None]
+            xs, ys = [d["epoch"] for d in recs], [score(d, task) for d in recs]
             if xs:
                 ax.plot(xs, ys, "-", color=run["color"], linewidth=1.6, marker="o", markersize=5,
                         label=run["name"])
                 ax.annotate(f"{ys[-1]:.3f}", (xs[-1], ys[-1]), textcoords="offset points",
                             xytext=(4, 0), fontsize=7, color=INK, va="center")
-        chance = next((r[f"{task}/chance_acc"] for run in runs for r in run["down"]
-                       if f"{task}/chance_acc" in r), None)
+        chance = next((chance_of(r, task) for run in runs for r in run["down"]
+                       if chance_of(r, task) is not None), None)
         if chance is not None:
             ax.axhline(chance, color=MUTED, linewidth=1.0, linestyle=":", label=f"chance {chance:.3f}")
-        style(ax, f"Downstream {task} — frozen backbone, test acc", "pretraining epoch")
+        style(ax, f"Downstream {TASK_NAMES[task]} — frozen backbone, {METRIC_NAMES[task]}", "pretraining epoch")
         if ax.lines:
             ax.legend(fontsize=7, frameon=False, labelcolor=INK)
 

@@ -23,8 +23,45 @@ import yaml
 
 C1, C2, C3, C4 = "#2a78d6", "#eb6834", "#1baf7a", "#eda100"   # fixed categorical order
 INK, MUTED, GRID, SHADE = "#1f1f1e", "#6b6a64", "#e4e3dd", "#f3f2ee"
-TASK_COLORS = {"sst2": C1, "ag_news": C2, "snli": C3}
-TASK_NAMES = {"sst2": "SST-2", "ag_news": "AG News", "snli": "SNLI"}
+# downstream test sets, in display order (new benchmark first; AG News / SNLI only in older runs)
+TASK_NAMES = {"pos": "POS", "ner": "NER", "cola": "CoLA", "sst2": "SST-2", "mrpc": "MRPC", "stsb": "STS-B",
+              "qqp": "QQP", "mnli_m": "MNLI-m", "mnli_mm": "MNLI-mm", "qnli": "QNLI", "rte": "RTE",
+              "squad": "SQuAD", "ag_news": "AG News", "snli": "SNLI"}
+METRIC_NAMES = {"pos": "accuracy", "ner": "entity F1", "cola": "MCC", "sst2": "accuracy", "mrpc": "F1",
+                "stsb": "Spearman", "qqp": "F1", "mnli_m": "accuracy", "mnli_mm": "accuracy", "qnli": "accuracy",
+                "rte": "accuracy", "squad": "F1", "ag_news": "accuracy", "snli": "accuracy"}
+LEGACY_TEST_N = {"sst2": 872, "ag_news": 7600, "snli": 9824}
+HEADLINE = ["mnli_m", "ner", "squad", "sst2"]          # tasks shown when a panel has room for only a few
+
+
+def score(rec: dict, t: str):
+    """Primary test metric of task t in a downstream record (old logs: accuracy)."""
+    return rec.get(f"{t}/test_score", rec.get(f"{t}/test_acc"))
+
+
+def chance(rec: dict, t: str):
+    return rec.get(f"{t}/chance_score", rec.get(f"{t}/chance_acc"))
+
+
+def tasks_in(rec: dict) -> list[str]:
+    return [t for t in TASK_NAMES if score(rec, t) is not None]
+
+
+def ci95_score(rec: dict, t: str) -> float | None:
+    """Binomial 95% half-width for accuracy metrics (None for F1 / MCC / Spearman: use paired tests)."""
+    n = rec.get(f"{t}/n_test", LEGACY_TEST_N.get(t))
+    s = score(rec, t)
+    if METRIC_NAMES.get(t) != "accuracy" or not n or s is None:
+        return None
+    return 1.96 * math.sqrt(max(s * (1 - s), 0) / n)
+
+
+def small_multiples(n: int, ncols: int = 4, w: float = 4.0, h: float = 3.2):
+    nrows = math.ceil(n / ncols)
+    fig, axes = plt.subplots(nrows, ncols, figsize=(w * ncols, h * nrows), squeeze=False)
+    for ax in axes.ravel()[n:]:
+        ax.axis("off")
+    return fig, axes.ravel()[:n]
 NOISE_ES = math.sqrt(2) / 2    # ES when targets and samples are independent N(0, I) noise (β = 1)
 
 
@@ -121,32 +158,24 @@ def fig_loss(train, val, warmup, out):
 
 # ── figure 2: downstream ──────────────────────────────────────────────────────
 
-def fig_downstream(down, tasks, test_sizes, out):
-    fig, axes = plt.subplots(1, 2, figsize=(13, 4.6))
-    ax, bx = axes
-    base = down[0]
-    for t in tasks:
-        xs = [d["epoch"] for d in down]
-        ys = [d[f"{t}/test_acc"] for d in down]
-        c = TASK_COLORS[t]
-        ax.plot(xs, ys, "o-", color=c, lw=1.8, ms=5, label=TASK_NAMES[t])
-        ax.axhline(base[f"{t}/chance_acc"], color=c, ls=":", lw=1, alpha=0.8)
-        end_label(ax, xs[-1], ys[-1], f"{TASK_NAMES[t]} {ys[-1]:.3f}")
-        ax.text(0.3, base[f"{t}/chance_acc"] + 0.005, f"chance {TASK_NAMES[t]} {base[f'{t}/chance_acc']:.3f}",
-                fontsize=7, color=MUTED, va="bottom")
-
-        gains = [100 * (y - ys[0]) for y in ys]
-        n = test_sizes.get(t)
-        err = [100 * 1.96 * math.sqrt(y * (1 - y) / n) for y in ys] if n else None
-        bx.errorbar(xs, gains, yerr=err, fmt="o-", color=c, lw=1.8, ms=5, capsize=3, label=TASK_NAMES[t])
-        end_label(bx, xs[-1], gains[-1], f"+{gains[-1]:.1f}")
-    ax.set_xlim(-1, 34)
-    bx.set_xlim(-1, 33)
-    bx.axhline(0, color=MUTED, lw=1)
-    style(ax, "Test accuracy — frozen backbone + linear probe (dotted = chance)")
-    style(bx, "Gain over random-init backbone (epoch 0); bars = 95% CI of each accuracy", ylabel="accuracy points")
-    legend(ax, loc="center right")
-    legend(bx, loc="upper left")
+def fig_downstream(down, tasks, out):
+    """One panel per test set: primary metric over pretraining epochs, chance level dotted."""
+    fig, axes = small_multiples(len(tasks))
+    for ax, t in zip(axes, tasks):
+        recs = [d for d in down if score(d, t) is not None]
+        xs, ys = [d["epoch"] for d in recs], [score(d, t) for d in recs]
+        err = [ci95_score(d, t) for d in recs]
+        if all(e is not None for e in err):
+            ax.errorbar(xs, ys, yerr=err, fmt="o-", color=C1, lw=1.8, ms=4, capsize=2)
+        else:
+            ax.plot(xs, ys, "o-", color=C1, lw=1.8, ms=4)
+        c = chance(recs[0], t)
+        if c is not None:
+            ax.axhline(c, color=MUTED, ls=":", lw=1)
+        end_label(ax, xs[-1], ys[-1], f"{ys[-1]:.3f}")
+        style(ax, f"{TASK_NAMES[t]} — {METRIC_NAMES[t]}")
+    fig.suptitle("Frozen backbone + linear probe over pretraining (dotted = majority-class baseline; "
+                 "bars = 95% CI for accuracy)", fontsize=12, color=INK, x=0.01, ha="left")
     fig.tight_layout()
     fig.savefig(out, dpi=140, facecolor="white")
     plt.close(fig)
@@ -194,14 +223,15 @@ def fig_representation(diag, down, tasks, warmup, out):
     style(a[4], "SIGReg statistic of target marginal (higher = less Gaussian)", warmup=warmup)
 
     pr = {round(r["epoch"]): r["backbone_sent/pr"] for r in diag}
-    for t in tasks:
-        pts = [(pr[d["epoch"]], d[f"{t}/test_acc"]) for d in down if d["epoch"] in pr]
-        a[5].plot([p[0] for p in pts], [p[1] for p in pts], "o-", color=TASK_COLORS[t], lw=1.2, ms=5,
-                  label=TASK_NAMES[t])
+    shown = [t for t in HEADLINE if t in tasks] or tasks[:4]
+    for t, c in zip(shown, (C1, C2, C3, C4)):
+        pts = [(pr[d["epoch"]], score(d, t)) for d in down if d["epoch"] in pr and score(d, t) is not None]
+        a[5].plot([p[0] for p in pts], [p[1] for p in pts], "o-", color=c, lw=1.2, ms=5,
+                  label=f"{TASK_NAMES[t]} ({METRIC_NAMES[t]})")
         for (px, py), d in zip(pts, down):
             a[5].annotate(f"ep{d['epoch']}", (px, py), textcoords="offset points", xytext=(4, -9),
                           fontsize=6.5, color=MUTED)
-    style(a[5], "Downstream accuracy vs sentence participation ratio",
+    style(a[5], "Downstream score vs sentence participation ratio",
           xlabel="sentence participation ratio at eval epoch")
     legend(a[5], loc="upper left")
 
@@ -224,15 +254,14 @@ def main():
     logs = run / "logs"
     train, val = read_jsonl(logs / "train.jsonl"), read_jsonl(logs / "val.jsonl")
     diag, down = read_jsonl(logs / "diag.jsonl"), read_jsonl(logs / "downstream.jsonl")
-    tasks = [t for t in TASK_COLORS if f"{t}/test_acc" in down[0]]
+    tasks = tasks_in(down[0])
 
     steps_per_epoch = train[-1]["step"] / train[-1]["epoch"]
     cfg_path = run / "config.yaml"
     warmup = yaml.safe_load(cfg_path.read_text())["optim"]["warmup_steps"] / steps_per_epoch if cfg_path.exists() else None
-    test_sizes = {"sst2": 872, "ag_news": 7600, "snli": 9824}
 
     fig_loss(train, val, warmup, out / "fig_loss.png")
-    fig_downstream(down, tasks, test_sizes, out / "fig_downstream.png")
+    fig_downstream(down, tasks, out / "fig_downstream.png")
     fig_representation(diag, down, tasks, warmup, out / "fig_representation.png")
     print(f"saved figures to {out}")
 

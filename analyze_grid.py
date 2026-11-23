@@ -9,7 +9,8 @@
 #
 # report writes to <grid_dir>/report/:
 #   fig_grid_training.png    val loss terms and representation diagnostics over training
-#   fig_grid_downstream.png  accuracy over training + 2×2 interaction plots at the last epoch
+#   fig_grid_downstream.png  every benchmark score over training (one panel per test set)
+#   fig_grid_interaction.png 2×2 objective × target interaction plots at the last epoch
 #   fig_vs_d2v_*.png         data2vec vs Energy T-JEPA: collapse diagnostics; accuracy + paired Δ
 #   fig_ema_vs_sigreg_*.png  EMA vs SIGReg Energy T-JEPA: collapse diagnostics; accuracy + paired Δ
 #   report.md                tables: per-arm summary, collapse status, accuracy over time,
@@ -31,8 +32,10 @@ import numpy as np
 import torch
 import yaml
 
-from analyze_run import C1, C2, C3, C4, INK, MUTED, NOISE_ES, TASK_NAMES, col, legend, read_jsonl, style
-from paired_test import holm, paired_stats
+from analyze_run import (C1, C2, C3, C4, INK, MUTED, NOISE_ES, METRIC_NAMES, TASK_NAMES, chance, ci95_score, col,
+                         legend, read_jsonl, score, small_multiples, style, tasks_in)
+from downstream import unit_score
+from paired_test import holm, n_units, paired_bootstrap, paired_compare
 
 # name → (label, objective, target)
 ARMS = {
@@ -46,6 +49,8 @@ BASELINES = {
     "d2v":            ("data2vec (paper recipe)",          "data2vec",      "data2vec_ffn"),
     "es_top8_sigreg": ("Energy T-JEPA · SIGReg · top-8",     "energy_sigreg", "data2vec"),
     "es_last_sigreg": ("Energy T-JEPA · SIGReg · last layer", "energy_sigreg", "last_layer"),
+    "es_top8_vis":    ("Energy T-JEPA · visible-only · top-8", "energy", "data2vec_vis"),
+    "mse_top8_vis":   ("MSE point · visible-only · top-8",     "mse",    "data2vec_vis"),
 }
 ALL_ARMS = {**ARMS, **BASELINES}
 
@@ -69,13 +74,24 @@ COMPARISONS = {
         ["es_top8", "es_top8_sigreg", "es_last", "es_last_sigreg"],
         [("es_top8", "es_top8_sigreg"), ("es_last", "es_last_sigreg")],
         "EMA"),
+    "mask_vs_visible": (
+        "[MASK] in the encoder vs visible-only context (top-8 targets, EMA)",
+        "Same objective, targets and EMA; only the context side differs. Default: the encoder reads [MASK] in place "
+        "and the predictor reads its states (BERT / data2vec style). Visible-only: the encoder never sees the masked "
+        "spans and the predictor is queried by a learned mask token + position (I-JEPA style). A 3-epoch pilot with "
+        "visible-only + last-layer targets collapsed; this tests visible-only with the stabilizing top-8 targets.",
+        ["es_top8", "es_top8_vis", "mse_top8", "mse_top8_vis"],
+        [("es_top8", "es_top8_vis"), ("mse_top8", "mse_top8_vis")],
+        "[MASK] context"),
 }
 
 # color = objective / anti-collapse (the comparison the paper is about)
 OBJ_COLOR = {"energy": C1, "mse": C2, "data2vec": C3, "energy_sigreg": C4}
-TARGET_LS = {"data2vec": "-", "last_layer": "--", "data2vec_ffn": "-"}       # line style = target
-TARGET_MARKER = {"data2vec": "o", "last_layer": "s", "data2vec_ffn": "D"}    # + marker, readable without color
-TARGET_NAME = {"data2vec": "top-8", "last_layer": "last layer", "data2vec_ffn": "top-10 FFN"}
+# line style + marker = target (and context: dotted ▲ = visible-only context, top-8 targets)
+TARGET_LS = {"data2vec": "-", "last_layer": "--", "data2vec_ffn": "-", "data2vec_vis": ":"}
+TARGET_MARKER = {"data2vec": "o", "last_layer": "s", "data2vec_ffn": "D", "data2vec_vis": "^"}
+TARGET_NAME = {"data2vec": "top-8", "last_layer": "last layer", "data2vec_ffn": "top-10 FFN",
+               "data2vec_vis": "top-8, visible-only"}
 
 # contrasts: (title, A = reference, B); Δ = acc(B) − acc(A)
 CONTRASTS = [
@@ -105,29 +121,29 @@ def last_epoch(arms: dict) -> int | None:
 
 # ── preds (GPU) ───────────────────────────────────────────────────────────────
 
+def units_path(grid: Path, epoch: int, name: str) -> Path:
+    return grid / f"units_ep{epoch:03d}_{name}.pt"
+
+
 def cmd_preds(args):
     from transformers import BertTokenizerFast
-    from downstream import load_task
     from paired_test import predictions
 
     grid = Path(args.grid_dir)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     for name in ALL_ARMS:
         ckpt = grid / name / f"backbone_ep{args.epoch:03d}.pt"
-        out = grid / f"preds_ep{args.epoch:03d}_{name}.pt"
+        out = units_path(grid, args.epoch, name)
         if out.exists():
-            print(f"[{name}] predictions already at {out}")
+            print(f"[{name}] per-unit outcomes already at {out}")
             continue
         if not ckpt.exists():
             print(f"[{name}] missing {ckpt}, skipped")
             continue
         cfg = yaml.safe_load(open(grid / name / "config.yaml"))      # the arm's own eval protocol
-        eval_cfg = cfg["eval"]
         tok = BertTokenizerFast.from_pretrained(cfg["data"]["tokenizer"])
-        preds = predictions(str(ckpt), tok, eval_cfg, args.head_seeds, device)
-        labels = {t: load_task(t, tok, eval_cfg["max_length"], eval_cfg["cache_dir"])["test"]["labels"]
-                  for t in eval_cfg["tasks"]}
-        torch.save(dict(preds=preds, labels=labels, epoch=args.epoch), out)
+        units = predictions(str(ckpt), tok, cfg["eval"], args.head_seeds, device)
+        torch.save(dict(units=units, epoch=args.epoch), out)
         print(f"[{name}] saved {out}")
 
 
@@ -148,8 +164,12 @@ def collapse_status(diag: list[dict]) -> tuple[str, str]:
     return "no collapse", dip
 
 
-def ci95(acc: float, n: int) -> float:
-    return 1.96 * math.sqrt(acc * (1 - acc) / n)
+def fmt(x, nd=4):
+    return "—" if x is None or (isinstance(x, float) and math.isnan(x)) else f"{x:.{nd}f}"
+
+
+def rec_at(arm, ep):
+    return next((d for d in arm["down"] if d["epoch"] == ep), None)
 
 
 def plot_lines(ax, arms, source, key, title, markers=False):
@@ -182,61 +202,89 @@ def fig_training(arms, out):
     plt.close(fig)
 
 
-def fig_downstream(arms, tasks, test_n, ep, out):
-    fig, axes = plt.subplots(2, len(tasks), figsize=(4.8 * len(tasks), 8.2))
-    for j, t in enumerate(tasks):
-        ax = axes[0, j]
+def fig_scores(arms, tasks, title, out, extra=None):
+    """Small multiples: each test set's primary metric over pretraining; `extra` = (fn(ax), label) for one more panel."""
+    fig, axes = small_multiples(len(tasks) + (1 if extra else 0))
+    for ax, t in zip(axes, tasks):
         for a in arms.values():
-            xs = [d["epoch"] for d in a["down"]]
-            ys = [100 * d[f"{t}/test_acc"] for d in a["down"]]
-            ax.plot(xs, ys, a["ls"], color=a["color"], lw=1.8, marker=a["marker"], ms=5, label=a["label"])
-        chance = next(iter(arms.values()))["down"][0][f"{t}/chance_acc"]
-        ax.axhline(100 * chance, color=MUTED, ls=":", lw=1)
-        style(ax, f"{TASK_NAMES[t]} test accuracy (%) — dotted = chance")
-        if j == 0:
-            legend(ax, loc="lower right")
-
-        # interaction plot at the last common epoch: x = target, one line per objective
-        bx = axes[1, j]
-        for obj in ("energy", "mse"):
-            pts = []
-            for k, tgt in enumerate(("data2vec", "last_layer")):
-                arm = next((a for a in arms.values() if a["objective"] == obj and a["target"] == tgt), None)
-                rec = next((d for d in arm["down"] if d["epoch"] == ep), None) if arm else None
-                if rec:
-                    pts.append((k, 100 * rec[f"{t}/test_acc"], 100 * ci95(rec[f"{t}/test_acc"], test_n[t])))
-            if pts:
-                off = -0.04 if obj == "energy" else 0.04
-                bx.errorbar([p[0] + off for p in pts], [p[1] for p in pts], yerr=[p[2] for p in pts],
-                            fmt="o-", color=OBJ_COLOR[obj], lw=1.8, ms=6, capsize=3,
-                            label="energy score" if obj == "energy" else "point MSE")
-        bx.set_xticks([0, 1], [TARGET_NAME["data2vec"], TARGET_NAME["last_layer"]])
-        bx.set_xlim(-0.4, 1.4)
-        style(bx, f"{TASK_NAMES[t]} @ epoch {ep}: objective × target (± 95% CI)", xlabel="target")
-        if j == 0:
-            legend(bx, loc="best")
+            recs = [d for d in a["down"] if score(d, t) is not None]
+            ax.plot([d["epoch"] for d in recs], [score(d, t) for d in recs], a["ls"], color=a["color"], lw=1.8,
+                    marker=a["marker"], ms=4, label=a["label"])
+        c = next((chance(d, t) for a in arms.values() for d in a["down"] if chance(d, t) is not None), None)
+        if c is not None:
+            ax.axhline(c, color=MUTED, ls=":", lw=1)
+        style(ax, f"{TASK_NAMES[t]} — {METRIC_NAMES[t]}")
+    legend(axes[0], loc="lower right")
+    if extra:
+        extra(axes[-1])
+    fig.suptitle(title, fontsize=12, color=INK, x=0.01, ha="left")
     fig.tight_layout()
     fig.savefig(out, dpi=140, facecolor="white")
     plt.close(fig)
 
 
-def paired_bootstrap_interaction(c: dict, n_boot: int = 2000, seed: int = 0) -> tuple[float, float, float]:
-    """(ES − MSE)|last − (ES − MSE)|top-8 on per-example correctness, with a paired bootstrap 95% CI."""
-    keys = ("es_last", "mse_last", "es_top8", "mse_top8")
-    m = np.stack([c[k] for k in keys]).astype(np.float32)        # [4, N]
-    w = np.array([1, -1, -1, 1], dtype=np.float32)
-    point = float(w @ m.mean(1))
-    rng, N, boots = np.random.default_rng(seed), m.shape[1], []
-    for s in range(0, n_boot, 200):
-        idx = rng.integers(0, N, size=(min(200, n_boot - s), N))
-        boots.append(np.einsum("k,kbn->b", w, m[:, idx]) / N)
-    boots = np.concatenate(boots)
+def fig_interaction(arms, tasks, ep, out):
+    """Small multiples of the 2×2 interaction plot at the last epoch: x = target, one line per objective."""
+    fig, axes = small_multiples(len(tasks))
+    for ax, t in zip(axes, tasks):
+        for obj in ("energy", "mse"):
+            pts = []
+            for k, tgt in enumerate(("data2vec", "last_layer")):
+                arm = next((a for a in arms.values() if a["objective"] == obj and a["target"] == tgt), None)
+                rec = rec_at(arm, ep) if arm else None
+                if rec and score(rec, t) is not None:
+                    pts.append((k, score(rec, t), ci95_score(rec, t) or 0))
+            if pts:
+                off = -0.04 if obj == "energy" else 0.04
+                ax.errorbar([p[0] + off for p in pts], [p[1] for p in pts], yerr=[p[2] for p in pts], fmt="o-",
+                            color=OBJ_COLOR[obj], lw=1.8, ms=6, capsize=3,
+                            label="energy score" if obj == "energy" else "point MSE")
+        ax.set_xticks([0, 1], [TARGET_NAME["data2vec"], TARGET_NAME["last_layer"]])
+        ax.set_xlim(-0.4, 1.4)
+        style(ax, f"{TASK_NAMES[t]} — {METRIC_NAMES[t]}", xlabel="target")
+    legend(axes[0], loc="best")
+    fig.suptitle(f"Objective × target at epoch {ep} (parallel lines = no interaction; bars = 95% CI for accuracy)",
+                 fontsize=12, color=INK, x=0.01, ha="left")
+    fig.tight_layout()
+    fig.savefig(out, dpi=140, facecolor="white")
+    plt.close(fig)
+
+
+def interaction_bootstrap(u: dict, n_boot=2000, seed=0):
+    """(ES − MSE)|last − (ES − MSE)|top-8 on the same test units, paired bootstrap 95% CI."""
+    f = lambda idx=None: ((unit_score(u["es_last"], idx) - unit_score(u["mse_last"], idx))
+                          - (unit_score(u["es_top8"], idx) - unit_score(u["mse_top8"], idx)))
+    boots = paired_bootstrap(f, n_units(u["es_top8"]), n_boot, seed)
     lo, hi = np.percentile(boots, [2.5, 97.5])
-    return point, float(lo), float(hi)
+    return f(), float(lo), float(hi)
 
 
-def fmt(x, nd=4):
-    return "—" if x is None or (isinstance(x, float) and math.isnan(x)) else f"{x:.{nd}f}"
+def contrast_rows(pairs, units, tests):
+    """[(A, B, test, primary paired_compare, Δ per head seed)] for every pair with units for both arms."""
+    rows = []
+    for A, B in pairs:
+        if A not in units or B not in units:
+            continue
+        for t in tests:
+            if t not in units[A] or t not in units[B]:
+                continue
+            ds = [unit_score(ub) - unit_score(ua) for ua, ub in zip(units[A][t], units[B][t])]
+            rows.append((A, B, t, paired_compare(units[A][t][0], units[B][t][0]), ds))
+    return rows
+
+
+def contrast_table(rows, label_of, title_of=None):
+    adj = holm([r[3]["p"] for r in rows])
+    head = "| contrast " if title_of else ""
+    L = [head + "| compared | reference | task | metric | reference | compared | Δ [95% CI] | p | p (Holm) | Δ over head seeds |",
+         ("|---" if title_of else "") + "|---|---|---|---|---|---|---|---|---|---|"]
+    for (A, B, t, r, ds), ph in zip(rows, adj):
+        L.append((f"| {title_of(A, B)} " if title_of else "")
+                 + f"| {label_of(B)} | {label_of(A)} | {TASK_NAMES[t]} | {METRIC_NAMES[t]} | {100 * r['score_a']:.2f} | "
+                 f"{100 * r['score_b']:.2f} | {100 * r['delta']:+.2f} [{100 * r['ci_lo']:+.2f}, {100 * r['ci_hi']:+.2f}] | "
+                 f"{r['p']:.3g} | {ph:.3g} | {100 * np.mean(ds):+.2f} [{100 * min(ds):+.2f}, {100 * max(ds):+.2f}] |")
+    return L + ["", "p: exact McNemar for per-example accuracy, otherwise paired bootstrap over test units "
+                "(examples, sentences or questions). Scores × 100."]
 
 
 # ── extra comparisons (data2vec baseline, EMA vs SIGReg) ─────────────────────
@@ -263,103 +311,66 @@ def fig_compare_training(arms, heading, out):
     plt.close(fig)
 
 
-def compare_deltas(arms, pairs, preds, tasks, test_n, ep):
-    """{(ref, other, task): (Δ points = other − ref, ±95% CI, paired?)}: paired when predictions exist."""
-    out = {}
-    for ref, other in pairs:
-        if ref not in arms or other not in arms:
-            continue
-        for t in tasks:
-            if ref in preds and other in preds:
-                r = paired_stats(preds[ref]["preds"][t][0], preds[other]["preds"][t][0], preds[ref]["labels"][t])
-                out[ref, other, t] = (100 * r["delta"], 100 * r["ci95"], True)
-                continue
-            a = next((d for d in arms[ref]["down"] if d["epoch"] == ep), None)
-            b = next((d for d in arms[other]["down"] if d["epoch"] == ep), None)
-            if a and b:
-                pa, pb = a[f"{t}/test_acc"], b[f"{t}/test_acc"]
-                out[ref, other, t] = (100 * (pb - pa), 100 * math.hypot(ci95(pa, test_n[t]), ci95(pb, test_n[t])), False)
-    return out
-
-
-def fig_compare_downstream(arms, pairs, tasks, deltas, ep, pred_epoch, delta_label, out):
-    fig, axes = plt.subplots(1, len(tasks) + 1, figsize=(4.6 * (len(tasks) + 1), 4.6))
-    for ax, t in zip(axes, tasks):
-        for a in arms.values():
-            xs = [d["epoch"] for d in a["down"]]
-            ys = [100 * d[f"{t}/test_acc"] for d in a["down"]]
-            ax.plot(xs, ys, a["ls"], color=a["color"], lw=1.8, marker=a["marker"], ms=5, label=a["label"])
-        chance = next(iter(arms.values()))["down"][0][f"{t}/chance_acc"]
-        ax.axhline(100 * chance, color=MUTED, ls=":", lw=1)
-        style(ax, f"{TASK_NAMES[t]} test accuracy (%) — dotted = chance")
-    legend(axes[0], loc="lower right")
-
-    ax = axes[-1]
-    shown = [(r, o) for r, o in pairs if any((r, o, t) in deltas for t in tasks)]
-    for k, (ref, other) in enumerate(shown):
-        pts = [(j, *deltas[ref, other, t]) for j, t in enumerate(tasks) if (ref, other, t) in deltas]
-        off = 0.12 * (k - (len(shown) - 1) / 2)
-        ax.errorbar([p[0] + off for p in pts], [p[1] for p in pts], yerr=[p[2] for p in pts],
-                    fmt=arms[other]["marker"], color=arms[other]["color"], ms=6, capsize=3,
-                    label=f"{arms[other]['label']} − {delta_label}")
-    ax.axhline(0, color=MUTED, lw=1)
-    ax.set_xticks(range(len(tasks)), [TASK_NAMES[t] for t in tasks])
-    ax.set_xlim(-0.6, len(tasks) - 0.4)
-    paired = any(v[2] for v in deltas.values())     # paired Δ come from the epoch-`pred_epoch` predictions
-    style(ax, f"Δ accuracy vs {delta_label} @ epoch {pred_epoch if paired else ep} (± 95% CI{', paired' if paired else ''})",
-          xlabel="task", ylabel="accuracy points")
-    if shown:
+def delta_panel(arms, pairs, tasks, units, ep, pred_epoch, ref_name):
+    """Draws Δ (compared − reference) per task: paired bootstrap CI when units exist, else accuracy CIs."""
+    def draw(ax):
+        paired_any = False
+        for k, (ref, other) in enumerate(pairs):
+            xs, ys, lo, hi = [], [], [], []
+            for j, t in enumerate(tasks):
+                if ref in units and other in units and t in units[ref] and t in units[other]:
+                    r = paired_compare(units[ref][t][0], units[other][t][0])
+                    d, l, h = r["delta"], r["ci_lo"], r["ci_hi"]
+                    paired_any = True
+                else:
+                    a, b = rec_at(arms[ref], ep), rec_at(arms[other], ep)
+                    if not a or not b or score(a, t) is None or score(b, t) is None:
+                        continue
+                    d = score(b, t) - score(a, t)
+                    ca, cb = ci95_score(a, t), ci95_score(b, t)
+                    half = math.hypot(ca, cb) if ca is not None and cb is not None else 0.0
+                    l, h = d - half, d + half
+                xs.append(j + 0.15 * (k - (len(pairs) - 1) / 2)), ys.append(100 * d)
+                lo.append(100 * (d - l)), hi.append(100 * (h - d))
+            ax.errorbar(xs, ys, yerr=[lo, hi], fmt=arms[other]["marker"], color=arms[other]["color"], ms=6,
+                        capsize=3, label=f"{arms[other]['label']} − {ref_name}")
+        ax.axhline(0, color=MUTED, lw=1)
+        ax.set_xticks(range(len(tasks)), [TASK_NAMES[t] for t in tasks], rotation=45, ha="right")
+        style(ax, f"Δ score vs {ref_name} @ epoch {pred_epoch if paired_any else ep} (× 100, 95% CI"
+                  f"{', paired' if paired_any else ''})", xlabel="")
         legend(ax, loc="best")
-    fig.tight_layout()
-    fig.savefig(out, dpi=140, facecolor="white")
-    plt.close(fig)
+    return draw
 
 
-def section_compare(key, number, all_arms, preds, tasks, test_n, epoch, out_dir) -> tuple[list[str], list[str]]:
+def section_compare(key, number, all_arms, units, tasks, epoch, out_dir) -> tuple[list[str], list[str]]:
     """Report lines + figure names for one entry of COMPARISONS (skipped unless ≥ 1 pair has both arms)."""
-    heading, intro, members, pairs, delta_label = COMPARISONS[key]
+    heading, intro, members, pairs, ref_name = COMPARISONS[key]
     arms = {n: all_arms[n] for n in members if n in all_arms}
     pairs = [(r, o) for r, o in pairs if r in arms and o in arms]
     if not pairs:
         return [], []
     ep = last_epoch(arms)
     fig_compare_training(arms, heading, out_dir / f"fig_{key}_training.png")
-    deltas = compare_deltas(arms, pairs, preds, tasks, test_n, ep)
-    fig_compare_downstream(arms, pairs, tasks, deltas, ep, epoch, delta_label, out_dir / f"fig_{key}_downstream.png")
+    fig_scores(arms, tasks, f"{heading} — downstream over pretraining (dotted = majority-class baseline)",
+               out_dir / f"fig_{key}_downstream.png", extra=delta_panel(arms, pairs, tasks, units, ep, epoch, ref_name))
 
     L = [f"## {number}. {heading}", "", intro, "",
-         f"**End of training** (last common downstream epoch {ep})", "",
-         "| arm | sentence PR | sentence rank | sentence cos | token cos | collapse | "
-         + " | ".join(f"{TASK_NAMES[t]} (%)" for t in tasks) + " |",
-         "|---|---|---|---|---|---|" + "---|" * len(tasks)]
+         f"**End of training** (last common downstream epoch {ep}; scores × 100)", "",
+         "| arm | sentence PR | sentence cos | token cos | collapse | " + " | ".join(TASK_NAMES[t] for t in tasks) + " |",
+         "|---|---|---|---|---|" + "---|" * len(tasks)]
     for a in arms.values():
         d = a["diag"][-1] if a["diag"] else {}
-        rec = next((x for x in a["down"] if x["epoch"] == ep), None)
-        accs = [f"{100 * rec[f'{t}/test_acc']:.2f}" if rec else "—" for t in tasks]
-        L.append(f"| {a['label']} | {fmt(d.get('backbone_sent/pr'), 1)} | {fmt(d.get('backbone_sent/norm_rank'), 3)} | "
-                 f"{fmt(d.get('backbone_sent/cos'), 3)} | {fmt(d.get('backbone_tok/cos'), 3)} | "
-                 f"{collapse_status(a['diag'])[0]} | " + " | ".join(accs) + " |")
+        rec = rec_at(a, ep)
+        vals = [f"{100 * score(rec, t):.2f}" if rec and score(rec, t) is not None else "—" for t in tasks]
+        L.append(f"| {a['label']} | {fmt(d.get('backbone_sent/pr'), 1)} | {fmt(d.get('backbone_sent/cos'), 3)} | "
+                 f"{fmt(d.get('backbone_tok/cos'), 3)} | {collapse_status(a['diag'])[0]} | " + " | ".join(vals) + " |")
     L.append("")
-
-    rows = []
-    for ref, other in pairs:
-        if ref in preds and other in preds:
-            for t in tasks:
-                pa, pb, y = preds[ref]["preds"][t], preds[other]["preds"][t], preds[ref]["labels"][t]
-                rows.append((ref, other, t, [paired_stats(pa[s], pb[s], y) for s in range(pa.shape[0])]))
+    rows = contrast_rows(pairs, units, tasks)
     if rows:
-        adj = holm([r[3][0]["p"] for r in rows])
-        L += [f"**Paired McNemar** at epoch {epoch} (head seed 0; Holm over {len(rows)} tests)", "",
-              "| compared | reference | task | acc reference | acc compared | Δ ± 95% CI | p | p (Holm) | Δ over head seeds |",
-              "|---|---|---|---|---|---|---|---|---|"]
-        for (ref, other, t, ps), ph in zip(rows, adj):
-            r, ds = ps[0], [100 * x["delta"] for x in ps]
-            L.append(f"| {arms[other]['label']} | {arms[ref]['label']} | {TASK_NAMES[t]} | {100 * r['acc_a']:.2f} | "
-                     f"{100 * r['acc_b']:.2f} | {100 * r['delta']:+.2f} ± {100 * r['ci95']:.2f} | {r['p']:.3g} | "
-                     f"{ph:.3g} | {sum(ds) / len(ds):+.2f} [{min(ds):+.2f}, {max(ds):+.2f}] |")
-        L.append("")
+        L += [f"**Paired tests** at epoch {epoch} (head seed 0; Holm over {len(rows)} tests)", ""]
+        L += contrast_table(rows, lambda n: arms[n]["label"]) + [""]
     else:
-        L += ["Paired tests need per-example predictions for these arms (`python analyze_grid.py preds`).", ""]
+        L += ["Paired tests need per-unit outcomes for these arms (`python analyze_grid.py preds`).", ""]
     return L, [f"`fig_{key}_training.png`", f"`fig_{key}_downstream.png`"]
 
 
@@ -370,16 +381,15 @@ def cmd_report(args):
     arms = {n: a for n in ARMS if (a := load_arm(grid, n))}
     if not arms:
         raise SystemExit(f"no arm logs under {grid}")
-    tasks = [t for t in TASK_NAMES if all(a["down"] and f"{t}/test_acc" in a["down"][0] for a in arms.values())]
+    tasks = [t for t in TASK_NAMES if all(a["down"] and t in tasks_in(a["down"][0]) for a in arms.values())]
     ep = last_epoch(arms)
-
-    preds = {n: torch.load(p, weights_only=False) for n in ALL_ARMS
-             if (p := grid / f"preds_ep{args.epoch:03d}_{n}.pt").exists()}
-    test_n = {t: len(next(iter(preds.values()))["labels"][t]) if preds else
-              {"sst2": 872, "ag_news": 7600, "snli": 9824}[t] for t in tasks}
+    units = {n: torch.load(p, weights_only=False)["units"] for n in ALL_ARMS
+             if (p := units_path(grid, args.epoch, n)).exists()}
 
     fig_training(arms, out_dir / "fig_grid_training.png")
-    fig_downstream(arms, tasks, test_n, ep, out_dir / "fig_grid_downstream.png")
+    fig_scores(arms, tasks, "Objective × target grid — downstream over pretraining (dotted = majority-class baseline)",
+               out_dir / "fig_grid_downstream.png")
+    fig_interaction(arms, tasks, ep, out_dir / "fig_grid_interaction.png")
 
     L = [f"# Objective × target grid — report", "",
          f"Arms found: {', '.join(arms)}. Last common downstream epoch: {ep}. "
@@ -400,67 +410,47 @@ def cmd_report(args):
     L += ["", "val ES (β=1) and ‖μ−z‖²/D are comparable across all arms (for a point predictor they are "
           "E‖ŷ−z‖ and ‖ŷ−z‖²/D). Each arm has its own EMA target space, so loss gaps are indicative only.", ""]
 
-    # 2. accuracy over training
-    L += ["## 2. Downstream accuracy over training (%, frozen backbone + linear probe)", ""]
+    # 2. benchmark at the last epoch (the curves over training are in fig_grid_downstream.png)
+    first = next(iter(arms.values()))["down"][0]
+    L += [f"## 2. Benchmark at epoch {ep} (frozen backbone + linear probe; scores × 100)", "",
+          "| task | metric | majority baseline | " + " | ".join(arms) + " |", "|---|---|---|" + "---|" * len(arms)]
     for t in tasks:
-        L += [f"**{TASK_NAMES[t]}** (n = {test_n[t]}, chance {100 * next(iter(arms.values()))['down'][0][f'{t}/chance_acc']:.1f})",
-              "", "| epoch | " + " | ".join(arms) + " |", "|---|" + "---|" * len(arms)]
-        epochs = sorted({d["epoch"] for a in arms.values() for d in a["down"]})
-        for e in epochs:
-            row = []
-            for a in arms.values():
-                rec = next((d for d in a["down"] if d["epoch"] == e), None)
-                row.append(f"{100 * rec[f'{t}/test_acc']:.2f}" if rec else "—")
-            L.append(f"| {e} | " + " | ".join(row) + " |")
-        L.append("")
+        vals = [f"{100 * score(r, t):.2f}" if (r := rec_at(a, ep)) and score(r, t) is not None else "—"
+                for a in arms.values()]
+        c = chance(first, t)
+        L.append(f"| {TASK_NAMES[t]} | {METRIC_NAMES[t]} | {fmt(None if c is None else 100 * c, 2)} | " + " | ".join(vals) + " |")
+    L.append("")
 
     # 3. paired contrasts
-    if len(preds) >= 2:
-        rows, pvals = [], []
-        for title, A, B in CONTRASTS:
-            if A not in preds or B not in preds:
-                continue
-            for t in tasks:
-                pa, pb, y = preds[A]["preds"][t], preds[B]["preds"][t], preds[A]["labels"][t]
-                per_seed = [paired_stats(pa[s], pb[s], y) for s in range(pa.shape[0])]
-                rows.append((title, A, B, t, per_seed))
-                pvals.append(per_seed[0]["p"])
-        adj = holm(pvals)
-        L += [f"## 3. Paired contrasts at epoch {args.epoch} (exact McNemar, head seed 0; Holm over all "
-              f"{len(pvals)} tests)", "",
-              "| contrast | B vs A | task | acc A | acc B | Δ (B − A) ± 95% CI | p | p (Holm) | Δ over head seeds |",
-              "|---|---|---|---|---|---|---|---|---|"]
-        for (title, A, B, t, ps), ph in zip(rows, adj):
-            r = ps[0]
-            ds = [100 * x["delta"] for x in ps]
-            L.append(f"| {title} | {B} vs {A} | {TASK_NAMES[t]} | {100 * r['acc_a']:.2f} | {100 * r['acc_b']:.2f} | "
-                     f"{100 * r['delta']:+.2f} ± {100 * r['ci95']:.2f} | {r['p']:.3g} | {ph:.3g} | "
-                     f"{sum(ds) / len(ds):+.2f} [{min(ds):+.2f}, {max(ds):+.2f}] |")
-        L.append("")
+    titles = {(A, B): title for title, A, B in CONTRASTS}
+    rows = contrast_rows([(A, B) for _, A, B in CONTRASTS], units, tasks)
+    if rows:
+        L += [f"## 3. Paired contrasts at epoch {args.epoch} (head seed 0; Holm over all {len(rows)} tests)", ""]
+        L += contrast_table(rows, lambda n: n, lambda A, B: titles[A, B]) + [""]
 
     # 4. interaction
-    if all(k in preds for k in ARMS):
-        L += ["## 4. Objective × target interaction (paired bootstrap over test examples, head seed 0)", "",
+    if all(k in units for k in ARMS):
+        L += ["## 4. Objective × target interaction (paired bootstrap over test units, head seed 0)", "",
               "Interaction = (ES − MSE) with last-layer targets − (ES − MSE) with top-8 targets. "
-              "Positive: the energy score helps more when the target is the last layer.", "",
-              "| task | ES − MSE, top-8 | ES − MSE, last layer | interaction ± 95% CI |", "|---|---|---|---|"]
+              "Positive: the energy score helps more when the target is the last layer. Scores × 100.", "",
+              "| task | metric | ES − MSE, top-8 | ES − MSE, last layer | interaction [95% CI] |", "|---|---|---|---|---|"]
         for t in tasks:
-            y = preds["es_top8"]["labels"][t].numpy()
-            c = {k: (preds[k]["preds"][t][0].numpy() == y) for k in ARMS}
-            top8 = 100 * (c["es_top8"].mean() - c["mse_top8"].mean())
-            last = 100 * (c["es_last"].mean() - c["mse_last"].mean())
-            point, lo, hi = paired_bootstrap_interaction(c)
-            L.append(f"| {TASK_NAMES[t]} | {top8:+.2f} | {last:+.2f} | {100 * point:+.2f} [{100 * lo:+.2f}, {100 * hi:+.2f}] |")
+            u = {k: units[k][t][0] for k in ARMS}
+            top8 = unit_score(u["es_top8"]) - unit_score(u["mse_top8"])
+            last = unit_score(u["es_last"]) - unit_score(u["mse_last"])
+            point, lo, hi = interaction_bootstrap(u)
+            L.append(f"| {TASK_NAMES[t]} | {METRIC_NAMES[t]} | {100 * top8:+.2f} | {100 * last:+.2f} | "
+                     f"{100 * point:+.2f} [{100 * lo:+.2f}, {100 * hi:+.2f}] |")
         L.append("")
-    elif preds:
-        L += ["## 4. Interaction", "", "Needs predictions for all four arms (run `analyze_grid.py preds`).", ""]
+    elif units:
+        L += ["## 4. Interaction", "", "Needs per-unit outcomes for all four arms (run `analyze_grid.py preds`).", ""]
     else:
-        L += ["## 3–4. Paired tests", "", "No per-example predictions yet: run `python analyze_grid.py preds`.", ""]
+        L += ["## 3–4. Paired tests", "", "No per-unit outcomes yet: run `python analyze_grid.py preds`.", ""]
 
     all_arms = {**arms, **{n: a for n in BASELINES if (a := load_arm(grid, n))}}
-    figs = ["`fig_grid_training.png`", "`fig_grid_downstream.png`"]
+    figs = ["`fig_grid_training.png`", "`fig_grid_downstream.png`", "`fig_grid_interaction.png`"]
     for number, key in enumerate(COMPARISONS, start=5):
-        lines, names = section_compare(key, number, all_arms, preds, tasks, test_n, args.epoch, out_dir)
+        lines, names = section_compare(key, number, all_arms, units, tasks, args.epoch, out_dir)
         L += lines
         figs += names
     L += [f"Figures: {', '.join(figs)}."]

@@ -78,7 +78,7 @@ def load_samples(cfg: dict, tok, n_token_sents: int, per_class: int, seed: int =
     """Fixed sample sets: sentences for the token cloud (pretraining val split if present, else
     AG News), and a class-balanced AG News test subset for the sentence cloud."""
     ev = cfg["eval"]
-    ag = load_task("ag_news", tok, ev["max_length"], ev["cache_dir"])["test"]
+    ag = load_task("ag_news", tok, ev["max_length"], ev["cache_dir"])["ag_news"]
     labels = ag["labels"]
     g = torch.Generator().manual_seed(seed)
     picked = []

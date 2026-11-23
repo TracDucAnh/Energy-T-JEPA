@@ -103,10 +103,20 @@ python downstream.py --ckpt runs/ema/backbone_ep030.pt --out results.jsonl
 Không dùng BERT pretrained làm mốc so sánh vì quy mô dữ liệu pretrain khác nhau. Epoch 0 trong
 `downstream.jsonl` là backbone random-init của chính run đó.
 
-Task: **SST-2** (test = validation), **AG News**, **SNLI**. Feature lấy bằng mean-pool
-last layer của backbone đã freeze, cache một lần, sau đó train linear probe
-(`eval.head: mlp` nếu muốn dùng MLP) trong 5 epoch. Với SNLI, từng câu được encode riêng
-rồi ghép `[u, v, |u−v|, u·v]`, vì backbone chỉ được pretrain trên câu đơn.
+Bộ benchmark (backbone đóng băng, head tuyến tính, 5 epoch):
+
+| Nhóm | Task | Tập dùng làm test | Metric chính |
+|---|---|---|---|
+| Token | POS (UD English-EWT, UPOS) | test | accuracy |
+| | NER (CoNLL-2003) | test | F1 mức thực thể |
+| GLUE | CoLA · SST-2 · MRPC · STS-B · QQP · MNLI (m/mm) · QNLI · RTE | dev | MCC · acc · F1 · Spearman · F1 · acc · acc · acc |
+| QA | SQuAD v1.1 | dev | F1 (kèm EM) |
+
+- Task câu đơn dùng mean-pool layer cuối.
+- Cặp câu được encode riêng từng câu rồi ghép thành `[u, v, |u−v|, u·v]`.
+- Task token dùng subword đầu tiên của mỗi từ.
+- SQuAD encode `[CLS] câu hỏi [SEP] cửa sổ ngữ cảnh [SEP]` (cửa sổ trượt 128 token) và train một head tuyến tính dự đoán điểm đầu/cuối trên encoder đóng băng.
+- Mỗi task log `test_score` (metric chính), `chance_score` (luôn đoán lớp phổ biến nhất của tập train) và `n_test`. Các log cũ dùng `test_acc` vẫn đọc được.
 
 ## Output (`runs/<setting>/`)
 
