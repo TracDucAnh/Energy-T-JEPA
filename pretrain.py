@@ -87,12 +87,24 @@ def build_optimizer(model, o: dict, device):
     return opt, decay + no_decay
 
 
-def train_step(model, opt, params, batch, grad_clip, amp_dtype, device):
-    with torch.autocast(device_type=torch.device(device).type, dtype=amp_dtype,
-                        enabled=amp_dtype is not None):
-        out = model(batch)
+def train_step(model, opt, params, batch, grad_clip, amp_dtype, device, grad_accum: int = 1):
+    """One optimizer step. With grad_accum > 1 the batch is split into that many contiguous
+    micro-batches whose loss/grad_accum gradients are summed before clipping and the step, so
+    the effective batch (and the step count / schedules) stays that of the full batch. Only
+    batch-level statistics (SIGReg) differ slightly from a true large batch."""
     opt.zero_grad(set_to_none=True)
-    out["loss"].backward()
+    if grad_accum == 1:
+        micro = [batch]
+    else:
+        micro = [dict(zip(batch, vs)) for vs in zip(*(v.chunk(grad_accum) for v in batch.values()))]
+    out = {}
+    for mb in micro:
+        with torch.autocast(device_type=torch.device(device).type, dtype=amp_dtype,
+                            enabled=amp_dtype is not None):
+            o = model(mb)
+        (o["loss"] / len(micro)).backward()
+        for k, v in o.items():
+            out[k] = out.get(k, 0.0) + v.detach().float() / len(micro)
     out["grad_norm"] = torch.nn.utils.clip_grad_norm_(params, grad_clip)
     opt.step()
     return out
@@ -141,7 +153,8 @@ def probe_memory(model, opt, params, cfg, tokenizer, device, amp_dtype):
         batch = {k: v.to(device) for k, v in collator(seqs).items()}
         try:
             for _ in range(2):
-                train_step(model, opt, params, batch, 1.0, amp_dtype, device)
+                train_step(model, opt, params, batch, 1.0, amp_dtype, device,
+                           cfg["optim"].get("grad_accum", 1))
             torch.cuda.synchronize()
             peak = torch.cuda.max_memory_allocated() / 2**30
             print(f"  batch_size={bs:5d}  peak={peak:6.1f} GiB  ({100 * peak / total:.0f}%)")
@@ -165,7 +178,7 @@ def benchmark(model, opt, params, loader, cfg, device, amp_dtype, num_steps, war
             torch.cuda.synchronize()
             t0 = time.time()
         batch = {k: v.to(device, non_blocking=True) for k, v in next(it).items()}
-        out = train_step(model, opt, params, batch, o["grad_clip"], amp_dtype, device)
+        out = train_step(model, opt, params, batch, o["grad_clip"], amp_dtype, device, o.get("grad_accum", 1))
         if model.use_ema:
             model.update_target_encoder(cfg["ema"]["start"])
         if i >= warmup:
@@ -214,6 +227,8 @@ def main():
         return
 
     d, o, lg = cfg["data"], cfg["optim"], cfg["logging"]
+    if o["batch_size"] % o.get("grad_accum", 1):
+        raise ValueError(f"optim.batch_size={o['batch_size']} must be divisible by optim.grad_accum={o.get('grad_accum', 1)}")
     mask_kw = dict(mask_token_id=tokenizer.mask_token_id, pad_token_id=tokenizer.pad_token_id,
                    mask_ratio=d["mask_ratio"], max_span_length=d["max_span_length"],
                    masking=d.get("masking", "span"), vocab_size=tokenizer.vocab_size)
@@ -226,7 +241,8 @@ def main():
     steps_per_epoch = len(train_loader)
     total_steps = o["epochs"] * steps_per_epoch
     print(f"{len(train_loader.dataset):,} sentences  |  {steps_per_epoch:,} steps/epoch  "
-          f"|  {total_steps:,} steps total  |  batch_size={o['batch_size']}")
+          f"|  {total_steps:,} steps total  |  batch_size={o['batch_size']}"
+          + (f" = {o['grad_accum']} × {o['batch_size'] // o['grad_accum']} (grad accumulation)" if o.get("grad_accum", 1) > 1 else ""))
     if args.bench_steps:
         benchmark(model, opt, params, train_loader, cfg, device, amp_dtype, args.bench_steps)
         return
@@ -259,7 +275,7 @@ def main():
             for g in opt.param_groups:
                 g["lr"] = lr
             batch = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
-            out = train_step(model, opt, params, batch, o["grad_clip"], amp_dtype, device)
+            out = train_step(model, opt, params, batch, o["grad_clip"], amp_dtype, device, o.get("grad_accum", 1))
             tau = None
             if model.use_ema:
                 tau = tau_at(step, total_steps, cfg["ema"])

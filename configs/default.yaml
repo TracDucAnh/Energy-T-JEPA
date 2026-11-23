@@ -56,6 +56,7 @@ ema:
 optim:
   epochs: 30
   batch_size: 512           # same for both settings; check with --probe_memory
+  grad_accum: 1             # >1: split each batch into this many micro-batches (effective batch = batch_size)
   lr: 2.0e-4
   min_lr: 1.0e-6
   weight_decay: 0.01
