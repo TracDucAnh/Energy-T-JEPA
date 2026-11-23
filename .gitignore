@@ -1,9 +1,11 @@
 # Modal launch scripts and downloaded results (contain account-specific setup)
 modal_runs/
+results/
 
 # data, checkpoints, logs
 data/
 runs/
+results/
 *.pt
 
 # python

@@ -1,22 +1,25 @@
 # plot_point_clouds.py
 # ─────────────────────────────────────────────────────────────────────────────
-# Point clouds of the grid models side by side, one image per target type:
-#   fig_points.png       data2vec · T-JEPA MSE · Energy T-JEPA EMA · Energy T-JEPA SIGReg  (top-8 targets)
-#   fig_points_last.png  data2vec · the same three with last-layer targets
-#   row 1: token embeddings of fixed val sentences, colored by lexical category
-#   row 2: mean-pooled AG News test sentences (the downstream feature), colored by topic
-# Embeddings are L2-normalized and projected with PCA on shared axes per row, so a
+# Point clouds of the scale-study models on one 2 × 4 canvas per view:
+#   row 1  Random initialization · BERT (MLM) · InfoNCE (SimCSE) · data2vec
+#   row 2  naive T-JEPA (MSE, last layer) · Energy T-JEPA (last layer, control)
+#          · T-JEPA (MSE, top-8, control) · Energy T-JEPA (top-8, main)
+# Row 2 puts each MSE / energy-score pair with the same targets side by side.
+#   fig_points_tokens.png     token embeddings of pretraining val sentences, colored by lexical category
+#   fig_points_sentences.png  mean-pooled AG News test sentences (the downstream feature), colored by topic
+# Random initialization = an untrained BERT-base with the pretraining seed (the shared starting
+# point of every arm): the reference for "what training changed".
+# Embeddings are L2-normalized and projected with PCA, all 8 panels on the same axes, so a
 # collapsed model shows up as a dot and an anisotropic one as a thin streak (t-SNE/UMAP
 # would rescale every cloud). Each panel reports the PC1/PC2 variance share, the total
 # variance, the effective rank, the mean cosine and (sentences) the 10-NN topic accuracy.
 #
-#   python plot_point_clouds.py --grid_dir runs/grid      # run automatically by run_grid.sh
+#   python plot_point_clouds.py --run_dir runs/scale_1M      # run automatically by run_scale.sh
 # ─────────────────────────────────────────────────────────────────────────────
 
 from __future__ import annotations
 
 import argparse
-import math
 from pathlib import Path
 
 import matplotlib
@@ -34,20 +37,18 @@ from data import SentenceDataset
 from downstream import load_task
 from tjepa import build_encoder
 
-FIGURES = {  # output file → (target type, {grid arm: panel title}); data2vec is the shared reference column
-    "fig_points.png": ("top-8 targets", {
-        "d2v": "data2vec",
-        "mse_top8": "T-JEPA · MSE (top-8)",
-        "es_top8": "Energy T-JEPA · EMA (top-8)",
-        "es_top8_sigreg": "Energy T-JEPA · SIGReg (top-8)",
-    }),
-    "fig_points_last.png": ("last-layer targets", {
-        "d2v": "data2vec",
-        "mse_last": "T-JEPA · MSE (last layer)",
-        "es_last": "Energy T-JEPA · EMA (last layer)",
-        "es_last_sigreg": "Energy T-JEPA · SIGReg (last layer)",
-    }),
-}
+RANDOM = "random"
+PANELS = [  # (arm, title, subtitle), row-major on the 2 × 4 canvas; the random baseline is always first
+    (RANDOM, "Random initialization", "untrained BERT-base (reference)"),
+    ("bert_mlm", "BERT", "Masked Language Modeling (MLM)"),
+    ("infonce", "InfoNCE", "contrastive, unsupervised SimCSE"),
+    ("d2v", "data2vec", "top-10 FFN targets, Smooth L1"),
+    ("mse_last", "Naive T-JEPA (MSE)", "last-layer targets · baseline"),
+    ("energy_last", "Energy T-JEPA", "last-layer targets · control"),
+    ("mse_topk", "T-JEPA (MSE)", "top-8 targets · control"),
+    ("energy_topk", "Energy T-JEPA (main)", "top-8 targets, energy score β = 1, K = 4"),
+]
+NROWS, NCOLS = 2, 4
 CATEGORIES = ["content word", "function word", "punctuation", "subword piece"]
 CAT_COLORS = [C1, C2, C3, C4]
 AG_CLASSES = ["World", "Sports", "Business", "Sci/Tech"]
@@ -99,7 +100,7 @@ def load_samples(cfg: dict, tok, n_token_sents: int, per_class: int, seed: int =
 
 
 @torch.no_grad()
-def embed(encoder, seqs, device, batch_size=64):
+def embed(encoder, seqs, device, batch_size=128):
     """Last-layer states of `seqs` → (their tokens without [CLS]/[SEP] [T, D], token ids [T],
     their mean-pooled sentence vectors [len(seqs), D])."""
     toks, ids, sents = [], [], []
@@ -121,35 +122,45 @@ def embed(encoder, seqs, device, batch_size=64):
 
 # ── geometry ──────────────────────────────────────────────────────────────────
 
-def geometry(X: torch.Tensor) -> dict:
-    """PCA of L2-normalized embeddings (no rescaling, so clouds are comparable across models)."""
-    Xn = F.normalize(X.double(), dim=-1)
-    C = Xn - Xn.mean(0)
-    _, S, Vh = torch.linalg.svd(C, full_matrices=False)
-    var = S ** 2 / max(len(X) - 1, 1)
+def geometry(X: torch.Tensor, chunk: int = 16384) -> dict:
+    """PCA of L2-normalized embeddings (no rescaling, so clouds are comparable across models).
+    Covariance accumulated in float64 over chunks, so ~10⁵ points stay cheap."""
+    Xn = F.normalize(X.float(), dim=-1)
+    n, D = Xn.shape
+    tot = Xn.double().sum(0)
+    mu = tot / n
+    G = torch.zeros(D, D, dtype=torch.float64)
+    for c in Xn.split(chunk):
+        c = c.double() - mu
+        G += c.T @ c
+    var, V = torch.linalg.eigh(G / max(n - 1, 1))
+    var, V = var.flip(0).clamp_min(0), V.flip(1)
     evr = var / var.sum().clamp_min(1e-30)
     p = evr.clamp_min(1e-30)
-    n = len(Xn)
-    tot = Xn.sum(0)
-    return dict(coords=(C @ Vh[:2].T).float().numpy(), evr=evr.float().numpy(), var=var.float().numpy(),
+    return dict(coords=((Xn - mu.float()) @ V[:, :2].float()).numpy(), evr=evr.float().numpy(),
                 eff_rank=float(torch.exp(-(p * p.log()).sum())),
                 mean_cos=float(((tot @ tot) - n) / (n * (n - 1))),
-                total_var=float(var.sum()), Xn=Xn.float())
+                total_var=float(var.sum()), Xn=Xn)
 
 
-def knn_accuracy(Xn: torch.Tensor, y: torch.Tensor, k: int = 10) -> float:
+def knn_accuracy(Xn: torch.Tensor, y: torch.Tensor, k: int = 10, chunk: int = 2048) -> float:
     """Leave-one-out cosine k-NN accuracy in the full space: a probe-free check of the sentence cloud."""
-    sim = Xn @ Xn.T
-    sim.fill_diagonal_(-2)
-    nn_idx = sim.topk(k, dim=1).indices
-    votes = torch.zeros(len(y), int(y.max()) + 1).scatter_add_(1, y[nn_idx], torch.ones(len(y), k))
-    return float((votes.argmax(1) == y).float().mean())
+    hits = 0
+    for s in range(0, len(Xn), chunk):
+        sim = Xn[s:s + chunk] @ Xn.T
+        r = torch.arange(len(sim))
+        sim[r, s + r] = -2
+        nn_idx = sim.topk(k, dim=1).indices
+        votes = torch.zeros(len(sim), int(y.max()) + 1).scatter_add_(1, y[nn_idx], torch.ones(len(sim), k))
+        hits += int((votes.argmax(1) == y[s:s + chunk]).sum())
+    return hits / len(Xn)
 
 
-# ── figures ───────────────────────────────────────────────────────────────────
+# ── figure ────────────────────────────────────────────────────────────────────
 
-def style_panel(ax, title, lim):
-    ax.set_title(title, fontsize=10, color=INK, loc="left")
+def style_panel(ax, title, subtitle, lim):
+    ax.set_title(f"{title}\n", fontsize=11, color=INK, loc="left", fontweight="bold")
+    ax.text(0, 1.015, subtitle, transform=ax.transAxes, fontsize=8.5, color=MUTED, ha="left", va="bottom")
     ax.set_xlim(-lim, lim)
     ax.set_ylim(-lim, lim)
     ax.set_aspect("equal")
@@ -172,32 +183,28 @@ def stats_text(g, extra=""):
             f"eff. rank {g['eff_rank']:.0f} · mean cos {g['mean_cos']:.2f}" + extra)
 
 
-def cloud_figure(models, tok_geoms, sent_geoms, tok_colors, sent_colors, knn, tok_title, sent_title, out):
-    """One image: row 1 = token clouds (lexical category), row 2 = sentence clouds (AG News topic).
-    Each row has shared axes across models and its own legend."""
-    n = len(models)
-    fig, axes = plt.subplots(2, n, figsize=(4.0 * n, 9.6), squeeze=False)
-    rows = [(tok_geoms, tok_colors, list(zip(CATEGORIES, CAT_COLORS)), tok_title, [""] * n),
-            (sent_geoms, sent_colors, list(zip(AG_CLASSES, AG_COLORS)), sent_title,
-             [f"\n10-NN topic accuracy {100 * a:.1f}% (chance 25%)" for a in knn])]
-    for r, (geoms, colors, items, title, extras) in enumerate(rows):
-        lim = shared_limit(geoms)
-        for j, (m, g) in enumerate(zip(models, geoms)):
-            ax = axes[r, j]
-            cols = colors[j]
-            order = np.random.default_rng(0).permutation(len(g["coords"]))   # no category painted on top
-            ax.scatter(g["coords"][order, 0], g["coords"][order, 1], c=[cols[i] for i in order],
-                       s=2 if r == 0 else 7, alpha=0.35 if r == 0 else 0.55, linewidths=0, rasterized=True)
-            style_panel(ax, m["label"], lim)
-            ax.text(0.02, 0.02, stats_text(g, extras[j]), transform=ax.transAxes, fontsize=7.5,
-                    color=INK, va="bottom", bbox=dict(fc="white", ec="none", alpha=0.85, pad=2))
-        handles = [plt.Line2D([], [], ls="", marker="o", ms=6, color=c, label=l) for l, c in items]
-        y = 0.99 if r == 0 else 0.49
-        fig.text(0.01, y, title, fontsize=11, color=INK, ha="left", va="top")
-        fig.legend(handles=handles, loc="upper left", ncol=len(handles), frameon=False, fontsize=9,
-                   bbox_to_anchor=(0.005, y - 0.016), labelcolor=INK)          # own line, under the row title
-    fig.tight_layout(rect=(0, 0, 1, 0.945), h_pad=5.5)
-    fig.savefig(out, dpi=150, facecolor="white")
+def cloud_figure(panels, legend, title, out, size, alpha):
+    """2 × 4 canvas. `panels`: one (title, subtitle, geometry or None, colors, extra text) per slot;
+    all panels share the axes. A missing checkpoint keeps its slot, marked as such."""
+    fig, axes = plt.subplots(NROWS, NCOLS, figsize=(4.6 * NCOLS, 5.0 * NROWS), squeeze=False)
+    lim = shared_limit([g for _, _, g, _, _ in panels if g is not None])
+    for ax, (name, sub, g, cols, extra) in zip(axes.flat, panels):
+        style_panel(ax, name, sub, lim)
+        if g is None:
+            ax.text(0.5, 0.5, "checkpoint not found", transform=ax.transAxes, ha="center", va="center",
+                    fontsize=10, color=MUTED)
+            continue
+        order = np.random.default_rng(0).permutation(len(g["coords"]))   # no category painted on top
+        ax.scatter(g["coords"][order, 0], g["coords"][order, 1], c=np.asarray(cols)[order],
+                   s=size, alpha=alpha, linewidths=0, rasterized=True)
+        ax.text(0.02, 0.02, stats_text(g, extra), transform=ax.transAxes, fontsize=7.5,
+                color=INK, va="bottom", bbox=dict(fc="white", ec="none", alpha=0.85, pad=2))
+    handles = [plt.Line2D([], [], ls="", marker="o", ms=7, color=c, label=l) for l, c in legend]
+    fig.text(0.01, 0.995, title, fontsize=12, color=INK, ha="left", va="top")
+    fig.legend(handles=handles, loc="upper left", ncol=len(handles), frameon=False, fontsize=10,
+               bbox_to_anchor=(0.005, 0.975), labelcolor=INK)
+    fig.tight_layout(rect=(0, 0, 1, 0.94), h_pad=3.0)
+    fig.savefig(out, dpi=200, facecolor="white")
     plt.close(fig)
 
 
@@ -212,54 +219,66 @@ def load_backbone(path, device):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--grid_dir", default="runs/grid")
-    p.add_argument("--epoch", type=int, default=30)
-    p.add_argument("--token_sentences", type=int, default=1000, help="≈ 25k tokens from the val split")
-    p.add_argument("--sentences_per_class", type=int, default=1000, help="AG News test, 4 topics")
-    p.add_argument("--out_dir", default=None, help="default: <grid_dir>/report")
+    p.add_argument("--run_dir", default="runs/scale_1M")
+    p.add_argument("--epoch", type=int, default=50)
+    p.add_argument("--token_sentences", type=int, default=4000, help="≈ 100k tokens from the val split")
+    p.add_argument("--sentences_per_class", type=int, default=1900, help="AG News test, 4 topics (1900 = all)")
+    p.add_argument("--out_dir", default=None, help="default: <run_dir>/report")
     args = p.parse_args()
 
-    grid = Path(args.grid_dir)
-    ckpt = lambda name: grid / name / f"backbone_ep{args.epoch:03d}.pt"
-    present = [n for _, arms in FIGURES.values() for n in arms if ckpt(n).exists()]
+    run = Path(args.run_dir)
+    ckpt = lambda name: run / name / f"backbone_ep{args.epoch:03d}.pt"
+    present = [a for a, _, _ in PANELS if a != RANDOM and ckpt(a).exists()]
     if not present:
-        raise SystemExit(f"no backbones under {grid}")
-    cfg = yaml.safe_load(open(grid / present[0] / "config.yaml"))   # shared data / eval settings
-    out_dir = Path(args.out_dir or grid / "report")
+        raise SystemExit(f"no backbone_ep{args.epoch:03d}.pt under {run}")
+    cfg = yaml.safe_load(open(run / present[0] / "config.yaml"))   # shared data / eval settings
+    out_dir = Path(args.out_dir or run / "report")
     out_dir.mkdir(parents=True, exist_ok=True)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     tok = BertTokenizerFast.from_pretrained(cfg["data"]["tokenizer"])
-    tok_seqs, sent_seqs, sent_y, source = load_samples(cfg, tok, args.token_sentences, args.sentences_per_class,
-                                                       cfg.get("seed", 0))
+    seed = cfg.get("seed", 0)
+    tok_seqs, sent_seqs, sent_y, source = load_samples(cfg, tok, args.token_sentences, args.sentences_per_class, seed)
     sent_colors = [AG_COLORS[int(y)] for y in sent_y]
+    tok_colors = None
 
-    cache = {}   # arm → (token geometry, sentence geometry, token colors, k-NN accuracy); data2vec is shared
-    for fname, (target, arms) in FIGURES.items():
-        models = []
-        for name, label in arms.items():
-            if not ckpt(name).exists():
-                print(f"{fname}: no {ckpt(name)}, {name} left out")
-                continue
-            if name not in cache:
-                enc = load_backbone(ckpt(name), device)
-                T, ids, _ = embed(enc, tok_seqs, device)        # token cloud
-                _, _, S = embed(enc, sent_seqs, device)          # labelled sentence cloud
-                del enc
-                g_s = geometry(S)
-                cache[name] = (geometry(T), g_s, [CAT_COLORS[token_category(t)] for t in tok.convert_ids_to_tokens(ids)],
-                               knn_accuracy(g_s["Xn"], sent_y))
-                print(f"{label}: token eff. rank {cache[name][0]['eff_rank']:.0f}, cos {cache[name][0]['mean_cos']:.2f}; "
-                      f"sentence 10-NN acc {cache[name][3]:.3f}", flush=True)
-            models.append(dict(name=name, label=label))
-        if not models:
+    tok_panels, sent_panels = [], []
+    for arm, name, sub in PANELS:
+        if arm == RANDOM:
+            torch.manual_seed(seed)                       # the arms' shared initialization
+            enc = build_encoder(cfg["model"]["max_length"]).eval().to(device)
+        elif ckpt(arm).exists():
+            enc = load_backbone(ckpt(arm), device)
+        else:
+            print(f"no {ckpt(arm)}: {name} panel left empty")
+            tok_panels.append((name, sub, None, None, ""))
+            sent_panels.append((name, sub, None, None, ""))
             continue
-        tg, sg, cats, knn = (list(x) for x in zip(*(cache[m["name"]] for m in models)))
-        cloud_figure(models, tg, sg, cats, [sent_colors] * len(models), knn,
-                     f"Token embeddings, {target} — {len(tg[0]['coords']):,} tokens from {len(tok_seqs)} {source} "
-                     "(L2-normalized, PCA, shared axes per row)",
-                     f"Sentence embeddings, {target} — mean-pool of {len(sent_y):,} AG News test sentences, balanced "
-                     "(the downstream feature)", out_dir / fname)
-        print(f"saved {out_dir / fname}")
+        T, ids, _ = embed(enc, tok_seqs, device)          # token cloud
+        _, _, S = embed(enc, sent_seqs, device)            # labelled sentence cloud
+        del enc
+        if tok_colors is None:
+            tok_colors = [CAT_COLORS[token_category(t)] for t in tok.convert_ids_to_tokens(ids)]
+        g_t, g_s = geometry(T), geometry(S)
+        del T, S
+        knn = knn_accuracy(g_s["Xn"], sent_y)
+        for g in (g_t, g_s):
+            g.pop("Xn")
+        tok_panels.append((name, sub, g_t, tok_colors, ""))
+        sent_panels.append((name, sub, g_s, sent_colors, f"\n10-NN topic accuracy {100 * knn:.1f}% (chance 25%)"))
+        print(f"{name} ({sub}): token eff. rank {g_t['eff_rank']:.0f}, cos {g_t['mean_cos']:.2f}; "
+              f"sentence 10-NN acc {knn:.3f}", flush=True)
+
+    n_tok = len(tok_colors)
+    cloud_figure(tok_panels, list(zip(CATEGORIES, CAT_COLORS)),
+                 f"Token embeddings at epoch {args.epoch}: {n_tok:,} tokens from {len(tok_seqs):,} {source} "
+                 "(L2-normalized, PCA, shared axes)", out_dir / "fig_points_tokens.png",
+                 size=0.8 if n_tok > 30000 else 2, alpha=0.25 if n_tok > 30000 else 0.35)
+    cloud_figure(sent_panels, list(zip(AG_CLASSES, AG_COLORS)),
+                 f"Sentence embeddings at epoch {args.epoch}: mean-pool of {len(sent_y):,} AG News test sentences, "
+                 "balanced (the downstream feature; L2-normalized, PCA, shared axes)", out_dir / "fig_points_sentences.png",
+                 size=3, alpha=0.45)
+    print(f"saved {out_dir / 'fig_points_tokens.png'} and {out_dir / 'fig_points_sentences.png'}")
+
 
 if __name__ == "__main__":
     main()

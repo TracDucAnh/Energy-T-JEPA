@@ -15,11 +15,7 @@
 # in I-JEPA) or "last_layer_raw". In a 3-epoch pilot this variant collapsed
 # completely within 500 steps under both MSE and the energy score.
 #
-# Two anti-collapse settings (proposal §4):
-#   • "ema"    : EMA target encoder + stop-grad
-#   • "sigreg" : one shared encoder (no EMA, no stop-grad); targets use the same
-#                recipe, computed in eval mode (no dropout) with gradient, and
-#                λ·SIGReg pushes their marginal toward N(0, I) (LeJEPA)
+# Anti-collapse: EMA target encoder (eval mode) + stop-gradient on the targets.
 # ─────────────────────────────────────────────────────────────────────────────
 
 from __future__ import annotations
@@ -31,7 +27,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from transformers import BertConfig, BertModel
 
-from energy_loss import energy_score, sigreg
+from energy_loss import energy_score
 
 
 def build_bert_base_config(max_length: int = 128) -> BertConfig:
@@ -123,11 +119,10 @@ class EnergyTJEPA(nn.Module):
                  predictor_dim=384, predictor_layers=4, predictor_heads=6,
                  predictor_ffn_dim=1536, noise_dim=384, predictor_dropout=0.0,
                  context="with_mask_tokens", target="data2vec", target_top_k=8, predictor="transformer",
-                 objective="energy", beta=1.0, num_samples=4, eps=1e-6, smooth_l1_beta=4.0,
-                 sigreg_lambda=0.05, sigreg_slices=256, sigreg_max_tokens=8192):
+                 objective="energy", beta=1.0, num_samples=4, eps=1e-6, smooth_l1_beta=4.0):
         super().__init__()
-        if anti_collapse not in ("ema", "sigreg"):
-            raise ValueError(f"anti_collapse must be 'ema' or 'sigreg', got {anti_collapse!r}")
+        if anti_collapse != "ema":
+            raise ValueError(f"only the EMA setting is supported, got {anti_collapse!r}")
         if context not in ("visible_only", "with_mask_tokens"):
             raise ValueError(f"context must be 'visible_only' or 'with_mask_tokens', got {context!r}")
         if target not in ("last_layer", "last_layer_raw", "data2vec", "data2vec_ffn"):
@@ -135,7 +130,7 @@ class EnergyTJEPA(nn.Module):
         if predictor not in ("transformer", "linear"):
             raise ValueError(f"predictor must be 'transformer' or 'linear', got {predictor!r}")
         self.anti_collapse = anti_collapse
-        self.use_ema = anti_collapse == "ema"
+        self.use_ema = True
         self.context, self.target = context, target
         self.target_top_k = target_top_k
         if objective not in ("energy", "mse", "smooth_l1"):
@@ -151,17 +146,11 @@ class EnergyTJEPA(nn.Module):
             raise ValueError("the linear head is a point predictor: use objective mse or smooth_l1")
         self.objective, self.smooth_l1_beta = objective, smooth_l1_beta
         self.beta, self.num_samples, self.eps = beta, num_samples, eps
-        self.sigreg_lambda = sigreg_lambda
-        self.sigreg_slices = sigreg_slices
-        self.sigreg_max_tokens = sigreg_max_tokens
 
         self.context_encoder = build_encoder(max_length)
         self.hidden_dim = self.context_encoder.config.hidden_size
-        if self.use_ema:
-            self.target_encoder = copy.deepcopy(self.context_encoder)
-            self.target_encoder.requires_grad_(False)
-        else:
-            self.target_encoder = None
+        self.target_encoder = copy.deepcopy(self.context_encoder)
+        self.target_encoder.requires_grad_(False)
 
         if predictor == "linear":
             self.predictor = LinearHead(self.hidden_dim)
@@ -178,13 +167,12 @@ class EnergyTJEPA(nn.Module):
 
     def train(self, mode: bool = True):
         super().train(mode)
-        if self.target_encoder is not None:
-            self.target_encoder.eval()   # teacher never uses dropout
+        self.target_encoder.eval()   # teacher never uses dropout
         return self
 
     def backbone(self, which: str = "target") -> BertModel:
-        """Encoder used for downstream evaluation (in 'sigreg' both names are the same model)."""
-        if which == "target" and self.use_ema:
+        """Encoder used for downstream evaluation: the EMA teacher ("target") or the student ("context")."""
+        if which == "target":
             return self.target_encoder
         return self.context_encoder
 
@@ -199,8 +187,7 @@ class EnergyTJEPA(nn.Module):
         """Target representation of the full sentence from `encoder`, shaped by `self.target`:
         last_layer (I-JEPA: parameter-free LN), last_layer_raw, data2vec (top-k block outputs,
         LN each, average, LN), or data2vec_ffn (as in the data2vec paper: the FFN output before the
-        last residual of each of the top-k blocks, parameter-free LN each, then averaged).
-        No no_grad here: the SIGReg setting backpropagates through its targets."""
+        last residual of each of the top-k blocks, parameter-free LN each, then averaged)."""
         if self.target == "data2vec_ffn":
             feats = []
             hooks = [layer.output.dense.register_forward_hook(lambda m, i, o: feats.append(o))
@@ -226,49 +213,32 @@ class EnergyTJEPA(nn.Module):
         with torch.no_grad():
             return self._targets(self.target_encoder, input_ids, attention_mask)
 
-    def _shared_targets(self, input_ids, attention_mask) -> torch.Tensor:
-        """[sigreg] targets from the shared encoder WITH gradient, but in eval mode (no dropout), as the
-        EMA teacher is: otherwise dropout noise alone can make the targets look Gaussian to SIGReg."""
-        enc = self.context_encoder
-        was_training = enc.training
-        enc.eval()
-        try:
-            return self._targets(enc, input_ids, attention_mask)
-        finally:
-            enc.train(was_training)
-
     @torch.no_grad()
     def encode_targets(self, input_ids, attention_mask) -> torch.Tensor:
         """Loss-space target representation of the clean sentence [B, L, D]."""
-        if self.use_ema:
-            return self._ema_targets(input_ids, attention_mask)
-        return self._shared_targets(input_ids, attention_mask)
+        return self._ema_targets(input_ids, attention_mask)
 
     # ── forward ───────────────────────────────────────────────────────────────
+
+    def predict_samples(self, masked, attn, span) -> torch.Tensor:
+        """Predictor samples at the masked positions: [K, N, D] (K = 1 for point predictors)."""
+        visible = self.context == "visible_only"
+        # visible_only: no token attends to a target span, so the context states are exactly
+        # f_θ(x_C) (same as dropping the spans and keeping position ids); the states computed
+        # at span positions are discarded and replaced by the predictor's mask token.
+        ctx_attn = attn * ~span if visible else attn
+        ctx = self.context_encoder(input_ids=masked, attention_mask=ctx_attn, return_dict=True).last_hidden_state
+        preds = self.predictor(ctx, attn, self.num_samples, target_mask=span if visible else None)  # [K, B, L, D]
+        return preds[:, span].float()
 
     def forward(self, batch: dict) -> dict:
         """
         batch: input_ids, masked_input_ids, attention_mask [B, L]; span_mask [B, L] bool.
         Returns the training loss plus detached diagnostics.
         """
-        ids, masked = batch["input_ids"], batch["masked_input_ids"]
-        attn, span = batch["attention_mask"], batch["span_mask"]
-        visible = self.context == "visible_only"
-        # visible_only: no token attends to a target span, so the context states are exactly
-        # f_θ(x_C) (same as dropping the spans and keeping position ids); the states computed
-        # at span positions are discarded below and replaced by the predictor's mask token.
-        ctx_attn = attn * ~span if visible else attn
-
-        # The two settings differ ONLY in where the targets come from (same recipe, `self.target`):
-        #   ema    : EMA copy of the encoder, eval mode, no gradient
-        #   sigreg : the shared encoder itself, eval mode, with gradient (LeJEPA: no stop-grad) + SIGReg
-        ctx = self.context_encoder(input_ids=masked, attention_mask=ctx_attn, return_dict=True).last_hidden_state
-        tgt = self._ema_targets(ids, attn) if self.use_ema else self._shared_targets(ids, attn)
-
-        preds = self.predictor(ctx, attn, self.num_samples,
-                               target_mask=span if visible else None)   # [K, B, L, D]
-        samples = preds[:, span].float()                             # [K, N, D]
-        target = tgt[span].float()                                   # [N, D]
+        ids, attn, span = batch["input_ids"], batch["attention_mask"], batch["span_mask"]
+        samples = self.predict_samples(batch["masked_input_ids"], attn, span)   # [K, N, D]
+        target = self._ema_targets(ids, attn)[span].float()          # [N, D], EMA teacher, stop-gradient
         es = energy_score(samples, target, beta=self.beta, eps=self.eps)
 
         out = dict(
@@ -289,14 +259,6 @@ class EnergyTJEPA(nn.Module):
         loss = es["score"]
         if self.objective == "smooth_l1":
             loss = F.smooth_l1_loss(samples[0], target, beta=self.smooth_l1_beta, reduction="none").mean(-1).mean()
-        if not self.use_ema:
-            # SIGReg on the very token targets the energy score predicts (random token subsample).
-            z = tgt[attn.bool()].float()
-            if z.shape[0] > self.sigreg_max_tokens:
-                z = z[torch.randperm(z.shape[0], device=z.device)[: self.sigreg_max_tokens]]
-            sig = sigreg(z, num_slices=self.sigreg_slices)
-            loss = (1.0 - self.sigreg_lambda) * loss + self.sigreg_lambda * sig
-            out["sigreg"] = sig.detach()
 
         out["loss"] = loss
         out["energy_score"] = out["energy_score"].detach()

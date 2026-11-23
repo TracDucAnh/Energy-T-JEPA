@@ -1,5 +1,5 @@
 # Energy T-JEPA — shared config for both anti-collapse settings.
-# Choose the setting with:  python pretrain.py --setting ema|sigreg
+# Run with:  python pretrain.py --setting ema   (EMA teacher + stop-grad)
 # Override any key with:    --set optim.batch_size=384 loss.beta=0.5
 
 seed: 0
@@ -14,6 +14,7 @@ data:
   num_workers: 8
 
 model:
+  family: tjepa              # tjepa (Energy T-JEPA, T-JEPA MSE, data2vec) | bert_mlm | infonce
   max_length: 128           # BERT position embeddings (sentences, p99 ≪ 128)
   predictor_dim: 384        # D/2 bottleneck
   predictor_layers: 4
@@ -30,7 +31,7 @@ model:
                             #       last_layer_raw: last_hidden_state as is
                             #       data2vec_ffn: data2vec paper — FFN output before the last residual
                             #                     of the top-k blocks, LN each, averaged (no final LN)
-                            # [ema] from the EMA encoder; [sigreg] same recipe from the shared encoder
+                            # targets come from the EMA encoder (eval mode, stop-gradient)
   target_top_k: 8           # [ema, target=data2vec*] number of top layers averaged
   predictor: transformer    # transformer: shallow noisy BERT (Energy T-JEPA, MSE baseline)
                             # linear: data2vec's linear regression head (point prediction only)
@@ -40,13 +41,11 @@ loss:
                             # mse: baseline — same backbone, deterministic point predictor (no ε, K = 1),
                             #      squared error ‖ŷ − z‖²/D; beta / num_samples / noise_dim are ignored
                             # smooth_l1: data2vec's Huber loss on a point prediction (use with predictor: linear)
+  infonce_temperature: 0.05 # [family=infonce] SimCSE temperature
   smooth_l1_beta: 4.0       # [objective=smooth_l1] data2vec's Huber threshold (NLP: 4)
   beta: 1.0                 # energy-score exponent, (0, 2); 2.0 = squared error of the mean (ablation)
   num_samples: 4            # K predictor samples per context
   eps: 1.0e-6
-  sigreg_lambda: 0.05       # [sigreg] loss = (1-λ)·ES + λ·SIGReg
-  sigreg_slices: 256
-  sigreg_max_tokens: 8192   # tokens subsampled per step for SIGReg
 
 ema:
   start: 0.996              # τ linearly 0.996 → 1.0
@@ -55,7 +54,8 @@ ema:
 
 optim:
   epochs: 30
-  batch_size: 512           # same for both settings; check with --probe_memory
+  batch_size: 512           # EFFECTIVE batch (optimizer step); check with --probe_memory
+  grad_accum: 1             # micro-batches per step (batch_size / grad_accum each); "auto" = smallest that fits
   lr: 2.0e-4
   min_lr: 1.0e-6
   weight_decay: 0.01
@@ -68,11 +68,14 @@ logging:
   diag_every: 1000          # eval-mode collapse diagnostics → logs/diag.jsonl
   diag_num_sentences: 2048  # fixed val sentences used for diagnostics
   diag_batch_size: 256
+  centroid_probes: 1024     # centroid-degeneracy probe set (centroid.py); 0 disables it
+  centroid_alternatives: 8  # plausible completions per probe, proposed by the oracle MLM
+  centroid_oracle: bert-base-uncased   # frozen pretrained MLM, used ONLY to build the probe set
 
 eval:
   every_epochs: 10          # frozen-backbone downstream eval → logs/downstream.jsonl
   at_start: true            # also evaluate the random-init backbone (epoch 0)
-  encoder: target           # target | context (identical for sigreg)
+  encoder: target           # target (EMA teacher) | context (student)
   # token: pos, ner · GLUE dev: cola, sst2, mrpc, stsb, qqp, mnli (→ mnli_m, mnli_mm), qnli, rte · QA: squad
   tasks: [pos, ner, cola, sst2, mrpc, stsb, qqp, mnli, qnli, rte, squad]
   head: linear              # linear | mlp

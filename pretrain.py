@@ -1,11 +1,13 @@
 # pretrain.py
 # ─────────────────────────────────────────────────────────────────────────────
-# Stage 1: pretrain Energy T-JEPA, with collapse diagnostics over time and a
-# frozen-backbone downstream evaluation (stage 2) every `eval.every_epochs`.
+# Stage 1: pretrain Energy T-JEPA (or a baseline: model.family = bert_mlm | infonce), with
+# collapse and centroid-degeneracy diagnostics over time and a frozen-backbone downstream
+# evaluation (stage 2) every `eval.every_epochs`. optim.batch_size is the EFFECTIVE batch;
+# optim.grad_accum (an integer, or "auto" = the smallest that fits in memory) splits it into
+# micro-batches.
 #
 #   python pretrain.py --setting ema
-#   python pretrain.py --setting sigreg
-#   python pretrain.py --setting sigreg --probe_memory      # find the batch size
+#   python pretrain.py --setting ema --probe_memory         # find the batch size
 #   python pretrain.py --setting ema --resume                # continue runs/ema
 #
 # Output in runs/<setting>/:
@@ -26,6 +28,8 @@ import torch
 import yaml
 from transformers import BertTokenizerFast
 
+from baselines import BertMLM, InfoNCE
+from centroid import centroid_stats, load_probe
 from data import SpanMaskCollator, fixed_batches, make_loader
 from diagnostics import evaluate_val_loss, run_diagnostics
 from downstream import evaluate_backbone
@@ -87,15 +91,78 @@ def build_optimizer(model, o: dict, device):
     return opt, decay + no_decay
 
 
-def train_step(model, opt, params, batch, grad_clip, amp_dtype, device):
+def build_model(cfg: dict, setting: str):
+    m, l = dict(cfg["model"]), dict(cfg["loss"])
+    family = m.pop("family", "tjepa")
+    temperature = l.pop("infonce_temperature", 0.05)
+    if family == "bert_mlm":
+        return BertMLM(max_length=m["max_length"])
+    if family == "infonce":
+        return InfoNCE(max_length=m["max_length"], temperature=temperature)
+    if family != "tjepa":
+        raise ValueError(f"model.family must be tjepa, bert_mlm or infonce, got {family!r}")
+    return EnergyTJEPA(anti_collapse=setting, **m, **l)
+
+
+def forward_backward(model, batch, scale, amp_dtype, device):
+    """One micro-batch: forward, backward of loss·scale (scale = 1 / grad_accum)."""
     with torch.autocast(device_type=torch.device(device).type, dtype=amp_dtype,
                         enabled=amp_dtype is not None):
         out = model(batch)
+    (out["loss"] * scale).backward()
+    return out
+
+
+def train_step(model, opt, params, batch, grad_clip, amp_dtype, device):
+    """A full optimizer step on one batch (no accumulation): used by the memory probe and the benchmark."""
     opt.zero_grad(set_to_none=True)
-    out["loss"].backward()
+    out = forward_backward(model, batch, 1.0, amp_dtype, device)
     out["grad_norm"] = torch.nn.utils.clip_grad_norm_(params, grad_clip)
     opt.step()
     return out
+
+
+def _worst_case_batch(cfg, tokenizer, n, device):
+    """n sentences of the maximum length, masked like the training data."""
+    d, L = cfg["data"], cfg["model"]["max_length"]
+    collator = SpanMaskCollator(tokenizer.mask_token_id, tokenizer.pad_token_id, d["mask_ratio"],
+                                d["max_span_length"], seed=0, masking=d.get("masking", "span"),
+                                vocab_size=tokenizer.vocab_size)
+    seqs = [torch.cat([torch.tensor([tokenizer.cls_token_id]), torch.randint(1000, 30000, (L - 2,)),
+                       torch.tensor([tokenizer.sep_token_id])]) for _ in range(n)]
+    return {k: v.to(device) for k, v in collator(seqs).items()}
+
+
+def find_grad_accum(model, params, cfg, tokenizer, device, amp_dtype, headroom=0.85) -> int:
+    """Smallest accumulation factor whose worst-case micro-batch (every sentence max_length long)
+    fits in `headroom` of the GPU memory; the effective batch stays optim.batch_size."""
+    if torch.device(device).type != "cuda":
+        return 1
+    bs = cfg["optim"]["batch_size"]
+    total = torch.cuda.get_device_properties(device).total_memory
+    for accum in (1, 2, 4, 8, 16, 32):
+        if bs % accum:
+            continue
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+        try:
+            batch = _worst_case_batch(cfg, tokenizer, bs // accum, device)
+            for _ in range(2):
+                forward_backward(model, batch, 1.0, amp_dtype, device)
+            torch.cuda.synchronize()
+            fits = torch.cuda.max_memory_allocated() < headroom * total
+        except torch.OutOfMemoryError:
+            fits = False
+        finally:
+            batch = None
+            for p_ in params:
+                p_.grad = None
+            torch.cuda.empty_cache()
+        print(f"  grad_accum={accum:2d}  micro-batch={bs // accum:5d}  "
+              f"{'fits' if fits else 'does not fit'}", flush=True)
+        if fits:
+            return accum
+    raise RuntimeError(f"even batch_size/32 does not fit; lower optim.batch_size")
 
 
 def save_backbone(model, cfg, epoch, path: Path):
@@ -122,7 +189,7 @@ def check_collapse(stats: dict, ref: dict, frac: float = 0.25) -> bool:
     """Heuristic flag: a rank/spread metric fell below `frac` of its step-0 value.
     (Random-init BERT is already anisotropic, so absolute thresholds mislead.)
     The full curves in logs/diag.jsonl are what matters."""
-    return any(stats[k] < frac * ref[k] for k in COLLAPSE_KEYS)
+    return any(stats[k] < frac * ref[k] for k in COLLAPSE_KEYS if k in stats and k in ref)
 
 
 def probe_memory(model, opt, params, cfg, tokenizer, device, amp_dtype):
@@ -172,7 +239,7 @@ def benchmark(model, opt, params, loader, cfg, device, amp_dtype, num_steps, war
             n_tok += int(batch["attention_mask"].sum())
     torch.cuda.synchronize()
     sec_per_step = (time.time() - t0) / num_steps
-    hours = sec_per_step * len(loader) * o["epochs"] / 3600
+    hours = sec_per_step * len(loader) * o["epochs"] / 3600   # one step per micro-batch of the loader
     print(f"BENCH setting={cfg['setting']} batch_size={o['batch_size']} "
           f"sec/step={sec_per_step:.3f} tok/s={n_tok / (sec_per_step * num_steps):.0f} "
           f"steps/epoch={len(loader)} train_hours={hours:.2f} "
@@ -183,7 +250,7 @@ def benchmark(model, opt, params, loader, cfg, device, amp_dtype, num_steps, war
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--setting", choices=["ema", "sigreg"], required=True)
+    p.add_argument("--setting", choices=["ema"], default="ema", help="anti-collapse: EMA teacher + stop-grad")
     p.add_argument("--config", default="configs/default.yaml")
     p.add_argument("--out_dir", default=None, help="default: runs/<setting>")
     p.add_argument("--resume", action="store_true", help="resume from <out_dir>/last.pt")
@@ -203,30 +270,42 @@ def main():
     torch.backends.cudnn.allow_tf32 = True
 
     tokenizer = BertTokenizerFast.from_pretrained(cfg["data"]["tokenizer"])
-    model = EnergyTJEPA(anti_collapse=args.setting, **cfg["model"], **cfg["loss"]).to(device)
+    model = build_model(cfg, args.setting).to(device)
     opt, params = build_optimizer(model, cfg["optim"], device)
-    n_enc = sum(p.numel() for p in model.context_encoder.parameters()) / 1e6
-    n_pred = sum(p.numel() for p in model.predictor.parameters()) / 1e6
-    print(f"Energy T-JEPA [{args.setting}]  encoder {n_enc:.1f}M  predictor {n_pred:.1f}M  device={device}")
+    n_train = sum(p.numel() for p in params) / 1e6
+    print(f"{type(model).__name__} [{cfg['model'].get('family', 'tjepa')}]  trainable {n_train:.1f}M  device={device}")
 
     if args.probe_memory:
         probe_memory(model, opt, params, cfg, tokenizer, device, amp_dtype)
         return
 
     d, o, lg = cfg["data"], cfg["optim"], cfg["logging"]
+    accum = o.get("grad_accum", 1)
+    if accum == "auto":
+        print(f"choosing grad_accum for effective batch {o['batch_size']}:")
+        accum = find_grad_accum(model, params, cfg, tokenizer, device, amp_dtype)
+    accum = int(accum)
+    if o["batch_size"] % accum:
+        raise ValueError(f"batch_size {o['batch_size']} is not divisible by grad_accum {accum}")
+    micro = o["batch_size"] // accum
     mask_kw = dict(mask_token_id=tokenizer.mask_token_id, pad_token_id=tokenizer.pad_token_id,
                    mask_ratio=d["mask_ratio"], max_span_length=d["max_span_length"],
                    masking=d.get("masking", "span"), vocab_size=tokenizer.vocab_size)
-    train_loader = make_loader(d["data_dir"], "train", o["batch_size"], num_workers=d["num_workers"],
+    train_loader = make_loader(d["data_dir"], "train", micro, num_workers=d["num_workers"],
                                seed=cfg["seed"], train=True, **mask_kw)
-    val_loader = make_loader(d["data_dir"], "val", o["batch_size"], num_workers=2,
+    val_loader = make_loader(d["data_dir"], "val", micro, num_workers=2,
                              seed=cfg["seed"], train=False, **mask_kw)
     diag_batches = fixed_batches(d["data_dir"], "val", lg["diag_num_sentences"],
                                  lg["diag_batch_size"], seed=cfg["seed"], **mask_kw)
-    steps_per_epoch = len(train_loader)
+    steps_per_epoch = len(train_loader) // accum              # optimizer steps
     total_steps = o["epochs"] * steps_per_epoch
     print(f"{len(train_loader.dataset):,} sentences  |  {steps_per_epoch:,} steps/epoch  "
-          f"|  {total_steps:,} steps total  |  batch_size={o['batch_size']}")
+          f"|  {total_steps:,} steps total  |  batch_size={o['batch_size']} = {accum} × {micro}")
+    probe = None
+    if lg.get("centroid_probes", 0):
+        probe = load_probe(d["data_dir"], tokenizer, lg["centroid_probes"], lg["centroid_alternatives"],
+                           lg.get("centroid_oracle", "bert-base-uncased"), device)
+    cd_kw = dict(eval_encoder=cfg["eval"]["encoder"], mask_token_id=tokenizer.mask_token_id)
     if args.bench_steps:
         benchmark(model, opt, params, train_loader, cfg, device, amp_dtype, args.bench_steps)
         return
@@ -245,6 +324,10 @@ def main():
     else:
         yaml.safe_dump(cfg, open(out_dir / "config.yaml", "w"), sort_keys=False)
         ref_stats = run_diagnostics(model, diag_batches, device, amp_dtype, cfg["eval"]["encoder"])
+        if probe is not None:
+            cd, units = centroid_stats(model, probe, device, amp_dtype, return_units=True, **cd_kw)
+            ref_stats.update(cd)
+            torch.save(dict(units=units, epoch=0, step=0), out_dir / "centroid_ep000.pt")
         logger.write("diag", dict(step=0, epoch=0, **ref_stats))
         if cfg["eval"]["at_start"]:
             downstream(model, tokenizer, cfg, device, 0, 0, logger)
@@ -254,60 +337,75 @@ def main():
         train_loader.batch_sampler.set_epoch(epoch)
         acc, n_acc, n_tok, t0 = defaultdict(float), 0, 0, time.time()
 
-        for batch in train_loader:
-            lr = lr_at(step, total_steps, o)
-            for g in opt.param_groups:
-                g["lr"] = lr
+        for i, batch in enumerate(train_loader):
+            if i >= steps_per_epoch * accum:                  # drop an incomplete last accumulation group
+                break
+            if i % accum == 0:
+                lr = lr_at(step, total_steps, o)
+                for g in opt.param_groups:
+                    g["lr"] = lr
+                opt.zero_grad(set_to_none=True)
             batch = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
-            out = train_step(model, opt, params, batch, o["grad_clip"], amp_dtype, device)
+            out = forward_backward(model, batch, 1.0 / accum, amp_dtype, device)
+            for k, v in out.items():
+                acc[k] = acc[k] + v.detach().float()
+            n_acc += 1
+            n_tok += batch["attention_mask"].sum()
+            if (i + 1) % accum:
+                continue
+
+            acc["grad_norm"] = acc["grad_norm"] + torch.nn.utils.clip_grad_norm_(params, o["grad_clip"]).float() * accum
+            opt.step()
             tau = None
             if model.use_ema:
                 tau = tau_at(step, total_steps, cfg["ema"])
                 model.update_target_encoder(tau)
             step += 1
 
-            for k, v in out.items():
-                acc[k] = acc[k] + v.detach().float()
-            n_acc += 1
-            n_tok += batch["attention_mask"].sum()
-
             if step % lg["log_every"] == 0:
                 dt = time.time() - t0
                 rec = {k: float(v) / n_acc for k, v in acc.items()}
-                rec["disp_ratio"] = rec["pair"] / max(rec["attraction"], 1e-12)
+                if "pair" in rec:
+                    rec["disp_ratio"] = rec["pair"] / max(rec["attraction"], 1e-12)
                 rec.update(step=step, epoch=step / steps_per_epoch,
                            lr=lr, tau=tau, tok_per_s=float(n_tok) / dt,
-                           seq_per_s=n_acc * o["batch_size"] / dt)
+                           seq_per_s=n_acc * micro / dt)
                 if not math.isfinite(rec["loss"]):
                     raise FloatingPointError(f"non-finite loss at step {step}: {rec}")
                 logger.write("train", rec)
-                sig = f"  sigreg {rec['sigreg']:.3f}" if "sigreg" in rec else ""
-                print(f"ep {epoch + 1:2d} step {step:7d}  loss {rec['loss']:.4f}  "
-                      f"ES {rec['energy_score']:.4f}  disp {rec['disp_ratio']:.3f}{sig}  "
+                extra = "".join(f"  {k} {rec[k]:.4f}" for k in ("energy_score", "disp_ratio", "mlm_acc", "nce_acc")
+                                if k in rec)
+                print(f"ep {epoch + 1:2d} step {step:7d}  loss {rec['loss']:.4f}{extra}  "
                       f"gn {rec['grad_norm']:.2f}  lr {lr:.2e}  {rec['tok_per_s'] / 1e3:.0f}k tok/s",
                       flush=True)
                 acc, n_acc, n_tok, t0 = defaultdict(float), 0, 0, time.time()
 
             if step % lg["diag_every"] == 0:
                 stats = run_diagnostics(model, diag_batches, device, amp_dtype, cfg["eval"]["encoder"])
+                if probe is not None:
+                    stats.update(centroid_stats(model, probe, device, amp_dtype, **cd_kw))
                 stats["collapse_flag"] = check_collapse(stats, ref_stats)
                 logger.write("diag", dict(step=step, epoch=step / steps_per_epoch, **stats))
-                print(f"  [diag] ES {stats['diag/energy_score']:.4f}  disp {stats['diag/disp_ratio']:.3f}  "
-                      f"rank tgt {stats['target_tok/norm_rank']:.3f} / sent {stats['backbone_sent/norm_rank']:.3f}  "
-                      f"std {stats['backbone_sent/std']:.3f}  cos {stats['backbone_sent/cos']:.3f}"
-                      + ("  ⚠ POSSIBLE COLLAPSE" if stats["collapse_flag"] else ""), flush=True)
+                parts = [f"{k.split('/')[-1]} {stats[k]:.3f}" for k in
+                         ("diag/energy_score", "diag/disp_ratio", "target_tok/norm_rank", "backbone_sent/norm_rank",
+                          "backbone_sent/cos", "cd/centroid_gap_hi", "cd/bb_alt_spread_rel") if k in stats]
+                print("  [diag] " + "  ".join(parts) + ("  ⚠ POSSIBLE COLLAPSE" if stats["collapse_flag"] else ""),
+                      flush=True)
 
         # ── end of epoch ──
         ep = epoch + 1
         val = evaluate_val_loss(model, val_loader, device, amp_dtype)
         logger.write("val", dict(step=step, epoch=ep, **val))
-        print(f"== epoch {ep} done  val ES {val['val/energy_score']:.4f}  "
-              f"disp {val['val/disp_ratio']:.3f}", flush=True)
+        print(f"== epoch {ep} done  " + "  ".join(f"{k[4:]} {v:.4f}" for k, v in val.items()
+                                                  if k in ("val/loss", "val/energy_score", "val/disp_ratio")), flush=True)
         tmp = ckpt_path.with_suffix(".tmp")     # write-then-rename: never leave a half-written last.pt
         torch.save(dict(model=model.state_dict(), opt=opt.state_dict(), epoch=ep, step=step, cfg=cfg), tmp)
         tmp.replace(ckpt_path)
         if ep % cfg["eval"]["every_epochs"] == 0 or ep == o["epochs"]:
             save_backbone(model, cfg, ep, out_dir / f"backbone_ep{ep:03d}.pt")
+            if probe is not None:     # per-probe centroid metrics, for paired comparisons across models
+                _, units = centroid_stats(model, probe, device, amp_dtype, return_units=True, **cd_kw)
+                torch.save(dict(units=units, epoch=ep, step=step), out_dir / f"centroid_ep{ep:03d}.pt")
             downstream(model, tokenizer, cfg, device, ep, step, logger)
             model.train()
 

@@ -48,13 +48,11 @@ merging the very distinctions it should encode. This proposal argues that the fi
 rather than its mean. We make two claims. First, the squared error is exactly the degenerate
 $\beta = 2$ case of the energy score, so our earlier bias--variance diagnosis is a special case of
 a broader family, and any $\beta \in (0,2)$ escapes it. Second, and crucially, a proper scoring
-rule alone is \emph{not} sufficient: collapse remains weakly loss-reducing. The key mechanism
-turns collapse from a rewarded escape route into a neutral one only when the proper scoring rule
-is paired with a constraint that fixes the \emph{marginal covariance} of the targets (SIGReg, or
-per-dimension standardization across tokens), because a fixed marginal budget converts
-within-context merging into between-context spread by the law of total variance. Per-token
-LayerNorm, as used by I-JEPA and data2vec, fixes only the norm and does not provide this
-budget. The predictor's noise channel plays the role of the latent variable $z$ of the original
+rule alone is \emph{not} sufficient: collapse remains weakly loss-reducing. Stability therefore
+has to come from how the targets are produced. An EMA teacher with stop-gradient whose targets
+average the top-$K$ layer-normalized blocks makes merging costly, because collapsing such a target
+requires erasing information from many layers rather than one. Per-token LayerNorm alone fixes
+only the norm of each target and does not prevent collapse. The predictor's noise channel plays the role of the latent variable $z$ of the original
 JEPA formulation, which I-JEPA dropped.
 \end{abstract}
 
@@ -431,29 +429,24 @@ $P$ becomes a point mass and $S_\beta(P) \to 0 < \tfrac12\EE\|Y-Y'\|^\beta$. Col
 remains \emph{weakly} loss-reducing. Replacing the loss removes centroid degeneracy; it does not
 by itself remove collapse pressure.
 
-\paragraph{The mechanism that makes collapse neutral.}
-The two ingredients combine. Let $\mu(x_C) = \EE[\zT^{(j)} \mid x_C]$. By the law of total
-variance,
-\begin{equation}
-\Sigma_z
-= \underbrace{\EE_{x_C}\!\big[\Cov(\zT^{(j)} \mid x_C)\big]}_{\text{within-context (ambiguity)}}
-\; + \;
-\underbrace{\Cov_{x_C}\!\big(\mu(x_C)\big)}_{\text{between-context (signal)}} .
-\label{eq:ltv}
-\end{equation}
-An anti-collapse mechanism that fixes the marginal budget holds the left-hand side constant.
-This requires a constraint that acts \emph{across} tokens: a marginal constraint such as SIGReg
-driving $\Sigma_z \approx \sigma^2 I_d$, or standardizing each target dimension over the tokens
-of a batch. Per-token LayerNorm of the targets, as in I-JEPA and data2vec, is not enough. It fixes
-$\EE\|\zT^{(j)}\|_2^2 = d$, but $\operatorname{tr}\Sigma_z = d - \|\EE\,\zT^{(j)}\|_2^2$, and a
-constant normalized vector satisfies the norm constraint with $\Sigma_z = 0$. Merging completions then no longer buys a smaller total: it can only move mass from
-the within-context term to the between-context term, which is exactly the context signal that
-condition (P) requires. Paired with a loss whose optimum is the conditional law, the escape route
-of the squared error is converted into the behaviour we want (Figure~\ref{fig:mechanism}).
+\paragraph{The second ingredient: targets that are costly to collapse.}
+Since the scoring rule alone leaves collapse weakly rewarded, stability has to come from how the
+targets are produced. We use an EMA teacher with stop-gradient on its outputs, and targets that
+average the top-$K$ layer-normalized blocks of the teacher, as data2vec does. Collapse lowers the
+loss only if the targets can become (nearly) input-independent cheaply. With a last-layer target
+this needs only the top of the network to forget its input, a short path that a single
+normalization layer can take. With a top-$K$ target, every one of the $K$ averaged layers must
+become token-independent. Because the residual stream carries lexical and positional information
+through the intermediate layers, merging the top layers alone leaves most of the target varying,
+and that part is largely predictable from the context, so the loss keeps rewarding encoders that
+preserve information.
 
-Note the converse, which our earlier analysis already established: a marginal constraint alone
-does not help, because it constrains only the sum in \eqref{eq:ltv} and leaves the predictor still
-regressing to the centroid of \eqref{eq:centroid}. Neither ingredient is sufficient on its own.
+Per-token LayerNorm of the targets, as in I-JEPA and data2vec, does not provide this protection by
+itself. It fixes $\EE\|\zT^{(j)}\|_2^2 = d$, but
+$\operatorname{tr}\Sigma_z = d - \|\EE\,\zT^{(j)}\|_2^2$, and a constant normalized vector
+satisfies the norm constraint with $\Sigma_z = 0$. The argument above is dynamical rather than a
+guarantee, so it is tested directly by the target ablation of Section~\ref{sec:plan}: the same
+objectives with last-layer instead of top-$K$ targets (Figure~\ref{fig:mechanism}).
 
 \begin{figure}[t]
 \centering
@@ -468,11 +461,11 @@ regressing to the centroid of \eqref{eq:centroid}. Neither ingredient is suffici
 
 \node[font=\footnotesize\bfseries] at (0,1.45) {MSE only};
 \node[font=\footnotesize\bfseries] at (4.3,1.45) {energy score only};
-\node[font=\footnotesize\bfseries] at (8.6,1.45) {energy score + anti-collapse};
+\node[font=\footnotesize\bfseries] at (8.6,1.45) {energy score + EMA, top-$K$ targets};
 
 \node[bad]  (c1) at (0,0.4)   {collapse \textbf{rewarded}\\[2pt] shrinking $\Delta$ lowers the\\ irreducible floor};
 \node[mid]  (c2) at (4.3,0.4) {collapse \textbf{weakly rewarded}\\[2pt] but a lossless descent path\\ now exists via $g_\phi$};
-\node[good] (c3) at (8.6,0.4) {collapse \textbf{neutral}\\[2pt] fixed $\Sigma_z$ turns merging\\ into between-context spread};
+\node[good] (c3) at (8.6,0.4) {collapse \textbf{costly}\\[2pt] merging must erase $K$\\ layers, not one};
 
 \node[bad]  at (0,-1.55)   {predictor $\to$ centroid\\[2pt] no valid completion};
 \node[good] at (4.3,-1.55) {predictor $\to$ conditional law\\[2pt] modes preserved};
@@ -483,8 +476,8 @@ regressing to the centroid of \eqref{eq:centroid}. Neither ingredient is suffici
 
 \end{tikzpicture}
 \caption{The two ingredients are complementary. Changing the loss removes centroid degeneracy but
-leaves a residual incentive to merge completions; adding a marginal variance constraint removes
-that incentive without reintroducing the centroid.}
+leaves a residual incentive to merge completions; an EMA teacher whose targets average $K$
+normalized layers makes that merge costly, without reintroducing the centroid.}
 \label{fig:mechanism}
 \end{figure}
 
@@ -506,8 +499,7 @@ matched across arms.
   choice at a time: (a) last-layer targets instead of the top-$K$ average, then (b) a context
   encoder that never sees the target span, queried by mask tokens plus positions. Rung (b) is the
   I-JEPA-faithful variant that collapsed in our pilot. Running each rung with squared error and
-  with the energy score, and with and without a marginal-budget constraint, locates which component
-  prevents collapse. It also separates the effect of the objective from the effect of the
+  with the energy score locates which component prevents collapse. It also separates the effect of the objective from the effect of the
   architecture.
 \item \textbf{A loss ladder on a fixed architecture.}
   (i) point predictors: squared error, $\ell_1$, cosine --- these change only \emph{which}
@@ -522,11 +514,11 @@ matched across arms.
   $\widehat{\Var}(z^* \mid \zC)$ we already built, bin held-out contexts by conditional variance.
   The theory predicts that the energy-score gain grows with the bin's variance while the
   point-predictor arms are flat --- a sharper test than any aggregate score.
-\item \textbf{Ablation of the second ingredient.} Energy score with and without a marginal-budget
-  constraint (SIGReg, or per-dimension target standardization across tokens), reported on the
-  full five-metric protocol (MI proxy, eval-mode effective rank, cosine statistics,
-  train--validation loss, conditional variance). Per-token LayerNorm is the control: it fixes the
-  norm but not the budget.
+\item \textbf{Ablation of the second ingredient.} Energy score and squared error with top-$K$
+  versus last-layer targets (both with per-token LayerNorm), reported on the full five-metric
+  protocol (MI proxy, eval-mode effective rank, cosine statistics, train--validation loss,
+  conditional variance). This isolates the stabilizing role of the target recipe from that of
+  the objective.
 \item \textbf{Calibration.} Check that predicted sample dispersion tracks the oracle conditional
   variance, and that the predictor does not ignore $\varepsilon$.
 \item \textbf{Transfer.} IMDB, SNLI, SQuAD, MTEB/FEVER, MTEB/MS~MARCO against BERT, data2vec and
@@ -558,8 +550,6 @@ Gneiting, T. \& Raftery, A.~E. (2007). Strictly proper scoring rules, prediction
 \emph{JASA}, 102(477), 359--378.\\
 Sz\'ekely, G.~J. \& Rizzo, M.~L. (2013). Energy statistics: a class of statistics based on
 distances. \emph{J.\ Statistical Planning and Inference}, 143(8), 1249--1272.\\
-Balestriero, R. \& LeCun, Y. (2025). LeJEPA: Provable and scalable self-supervised learning without
-the heuristics.\\
 Baevski, A.\ et al.\ (2022). data2vec: A general framework for self-supervised learning in speech,
 vision and language. \emph{ICML}.\\
 Assran, M.\ et al.\ (2023). Self-supervised learning from images with a joint-embedding predictive
