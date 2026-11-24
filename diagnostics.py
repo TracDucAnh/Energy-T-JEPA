@@ -20,10 +20,17 @@ from contextlib import nullcontext
 import torch
 import torch.nn.functional as F
 
-from energy_loss import sigreg
 
-LOSS_KEYS = ("loss", "energy_score", "attraction", "pair", "pred_cos", "target_std", "sigreg",
-             "es_b1", "es_b2", "attraction_b1", "pair_b1")
+LOSS_KEYS = ("loss", "energy_score", "attraction", "pair", "pred_cos", "target_std",
+             "es_b1", "es_b2", "attraction_b1", "pair_b1", "mlm_acc", "nce_acc")
+
+
+def _ratios(stats: dict, prefix: str) -> dict:
+    """Dispersion ratios, for models whose loss has energy-score terms (T-JEPA family)."""
+    if f"{prefix}/pair" in stats:
+        stats[f"{prefix}/disp_ratio"] = stats[f"{prefix}/pair"] / max(stats[f"{prefix}/attraction"], 1e-12)
+        stats[f"{prefix}/disp_b1"] = stats[f"{prefix}/pair_b1"] / max(stats[f"{prefix}/attraction_b1"], 1e-12)
+    return stats
 
 
 @torch.no_grad()
@@ -79,8 +86,9 @@ def _mean_pool(h, attn):
 @torch.no_grad()
 def run_diagnostics(model, batches: list[dict], device, amp_dtype=torch.bfloat16,
                     eval_encoder: str = "target") -> dict:
-    """Eval-mode loss terms + collapse statistics on fixed batches."""
+    """Eval-mode loss terms + collapse statistics on fixed batches (target / context stats for JEPA models)."""
     was_training = model.training
+    has_targets = hasattr(model, "encode_targets")
     model.eval()
     sums, n = defaultdict(float), 0
     tgt_tok, feat_tok, ctx_tok, sent = [], [], [], []
@@ -94,7 +102,8 @@ def run_diagnostics(model, batches: list[dict], device, amp_dtype=torch.bfloat16
             valid = attn.bool()
             with _autocast(device, amp_dtype):
                 out = model(b)
-                z = model.encode_targets(ids, attn).float()
+                if has_targets:
+                    tgt_tok.append(model.encode_targets(ids, attn).float()[valid])
                 h = backbone(input_ids=ids, attention_mask=attn).last_hidden_state.float()
                 if model.use_ema:
                     c = model.context_encoder(input_ids=ids, attention_mask=attn).last_hidden_state.float()
@@ -103,22 +112,16 @@ def run_diagnostics(model, batches: list[dict], device, amp_dtype=torch.bfloat16
                 if k in out:
                     sums[k] += float(out[k])
             n += 1
-            tgt_tok.append(z[valid])
             feat_tok.append(h[valid])
             sent.append(_mean_pool(h, attn))
 
-        stats = {f"diag/{k}": v / n for k, v in sums.items()}
-        stats["diag/disp_ratio"] = stats["diag/pair"] / max(stats["diag/attraction"], 1e-12)
-        stats["diag/disp_b1"] = stats["diag/pair_b1"] / max(stats["diag/attraction_b1"], 1e-12)
-
-        tgt_tok = torch.cat(tgt_tok)
-        stats.update(collapse_stats(tgt_tok, "target_tok"))        # what the predictor regresses on
+        stats = _ratios({f"diag/{k}": v / n for k, v in sums.items()}, "diag")
+        if tgt_tok:
+            stats.update(collapse_stats(torch.cat(tgt_tok), "target_tok"))   # what the predictor regresses on
         stats.update(collapse_stats(torch.cat(feat_tok), "backbone_tok"))   # downstream features
         stats.update(collapse_stats(torch.cat(sent), "backbone_sent"))
         if ctx_tok:
             stats.update(collapse_stats(torch.cat(ctx_tok), "context_tok"))
-        sub = tgt_tok[torch.randperm(tgt_tok.shape[0], device=tgt_tok.device)[:8192]]
-        stats["target_tok/sigreg_stat"] = float(sigreg(sub))     # Gaussianity of the marginal (both settings)
 
     model.train(was_training)
     return stats
@@ -142,7 +145,4 @@ def evaluate_val_loss(model, loader, device, amp_dtype=torch.bfloat16) -> dict:
                     sums[k] += float(out[k])
             n += 1
     model.train(was_training)
-    stats = {f"val/{k}": v / max(n, 1) for k, v in sums.items()}
-    stats["val/disp_ratio"] = stats["val/pair"] / max(stats["val/attraction"], 1e-12)
-    stats["val/disp_b1"] = stats["val/pair_b1"] / max(stats["val/attraction_b1"], 1e-12)
-    return stats
+    return _ratios({f"val/{k}": v / max(n, 1) for k, v in sums.items()}, "val")

@@ -1,21 +1,21 @@
-# analyze_grid.py
+# analyze_scale.py
 # ─────────────────────────────────────────────────────────────────────────────
-# Analysis of the 2×2 grid {Energy T-JEPA, point-MSE T-JEPA} × {top-8, last-layer
-# targets} produced by run_grid.sh (see GRID.md), plus the data2vec baseline `d2v`
-# against both Energy T-JEPA arms, and EMA vs SIGReg for Energy T-JEPA.
+# Analysis of the scale study produced by run_scale.sh (see SCALE.md):
+# the 2×2 grid {Energy T-JEPA, T-JEPA MSE} × {top-8, last-layer targets}, the baselines
+# (BERT MLM, InfoNCE, data2vec), and the mechanism test of centroid degeneracy.
 #
-#   python analyze_grid.py preds  --grid_dir runs/grid    # GPU: per-example test predictions
-#   python analyze_grid.py report --grid_dir runs/grid    # CPU: figures + report.md
+#   python analyze_scale.py preds  --run_dir runs/scale_1M   # GPU: per-unit test outcomes
+#   python analyze_scale.py report --run_dir runs/scale_1M   # CPU: figures + report.md
 #
-# report writes to <grid_dir>/report/:
-#   fig_grid_training.png    val loss terms and representation diagnostics over training
-#   fig_grid_downstream.png  every benchmark score over training (one panel per test set)
-#   fig_grid_interaction.png 2×2 objective × target interaction plots at the last epoch
-#   fig_vs_d2v_*.png         data2vec vs Energy T-JEPA: collapse diagnostics; accuracy + paired Δ
-#   fig_ema_vs_sigreg_*.png  EMA vs SIGReg Energy T-JEPA: collapse diagnostics; accuracy + paired Δ
-#   report.md                tables: per-arm summary, collapse status, accuracy over time,
-#                            paired McNemar contrasts (Holm), objective × target interaction,
-#                            Energy T-JEPA vs data2vec, EMA vs SIGReg
+# report writes to <run_dir>/report/:
+#   fig_grid_training.png       val loss terms and representation diagnostics over training (2×2 grid)
+#   fig_grid_downstream.png     every benchmark score over training (one panel per test set)
+#   fig_grid_interaction.png    2×2 objective × target interaction plots at the last epoch
+#   fig_centroid.png            centroid-degeneracy metrics over training + encoder-level merging
+#   fig_centroid_ambiguity.png  the same metrics at the end, low vs high ambiguity
+#   fig_vs_baselines_*.png      Energy T-JEPA vs BERT / InfoNCE / data2vec / naive T-JEPA MSE
+#   report.md                   end-of-training summary, benchmark, paired contrasts, interaction,
+#                               centroid mechanism (with pre-registered criteria), baselines
 # ─────────────────────────────────────────────────────────────────────────────
 
 from __future__ import annotations
@@ -37,68 +37,46 @@ from analyze_run import (C1, C2, C3, C4, INK, MUTED, NOISE_ES, METRIC_NAMES, TAS
 from downstream import unit_score
 from paired_test import holm, n_units, paired_bootstrap, paired_compare
 
-# name → (label, objective, target)
+# name → (label, objective, target): the 2×2 grid
 ARMS = {
-    "es_top8":  ("Energy T-JEPA · top-8",   "energy", "data2vec"),
-    "mse_top8": ("MSE point · top-8",        "mse",    "data2vec"),
-    "es_last":  ("Energy T-JEPA · last layer", "energy", "last_layer"),
-    "mse_last": ("MSE point · last layer",   "mse",    "last_layer"),
+    "energy_topk": ("Energy T-JEPA · top-8 (main)",        "energy", "data2vec"),
+    "mse_topk":    ("T-JEPA MSE · top-8 (data2vec-style)", "mse",    "data2vec"),
+    "energy_last": ("Energy T-JEPA · last layer",          "energy", "last_layer"),
+    "mse_last":    ("naive T-JEPA MSE · last layer",       "mse",    "last_layer"),
 }
-# arms outside the 2×2 grid: the data2vec baseline and the SIGReg (no-EMA) Energy T-JEPA
 BASELINES = {
-    "d2v":            ("data2vec (paper recipe)",          "data2vec",      "data2vec_ffn"),
-    "es_top8_sigreg": ("Energy T-JEPA · SIGReg · top-8",     "energy_sigreg", "data2vec"),
-    "es_last_sigreg": ("Energy T-JEPA · SIGReg · last layer", "energy_sigreg", "last_layer"),
-    "es_top8_vis":    ("Energy T-JEPA · visible-only · top-8", "energy", "data2vec_vis"),
-    "mse_top8_vis":   ("MSE point · visible-only · top-8",     "mse",    "data2vec_vis"),
+    "d2v":      ("data2vec",          "data2vec", "data2vec_ffn"),
+    "bert_mlm": ("BERT (MLM)",        "bert_mlm", "mlm"),
+    "infonce":  ("InfoNCE (SimCSE)",  "infonce",  "nce"),
 }
 ALL_ARMS = {**ARMS, **BASELINES}
+PREDICTIVE = ["energy_topk", "energy_last", "mse_topk", "mse_last", "d2v"]   # arms with a predictor + targets
 
 # extra comparisons: key → (heading, intro, members, pairs (reference, compared), reference name)
 COMPARISONS = {
-    "vs_d2v": (
-        "Energy T-JEPA vs data2vec",
-        "data2vec follows the paper recipe (linear head, Smooth L1 with β = 4, targets = FFN output before the "
-        "last residual of the top-10 blocks, BERT masking 15% with 80/10/10, EMA τ 0.999 → 0.9999 over the first "
-        "10% of training) on the same backbone, data, optimizer and schedule. Loss values are not comparable "
-        "across methods, so the comparison uses the backbone's representation and downstream accuracy.",
-        ["d2v", "es_top8", "es_last"],
-        [("d2v", "es_top8"), ("d2v", "es_last")],
-        "data2vec"),
-    "ema_vs_sigreg": (
-        "EMA vs SIGReg (Energy T-JEPA)",
-        "Same Energy T-JEPA (encoder reading [MASK], noisy predictor, energy score, same target recipe); only the "
-        "anti-collapse mechanism differs: EMA teacher + stop-gradient versus a shared encoder whose eval-mode "
-        "targets carry gradient, with λ·SIGReg on those targets. Proposal §4 predicts that only a marginal-budget "
-        "constraint (SIGReg) makes collapse neutral, so the decisive case is the last-layer target.",
-        ["es_top8", "es_top8_sigreg", "es_last", "es_last_sigreg"],
-        [("es_top8", "es_top8_sigreg"), ("es_last", "es_last_sigreg")],
-        "EMA"),
-    "mask_vs_visible": (
-        "[MASK] in the encoder vs visible-only context (top-8 targets, EMA)",
-        "Same objective, targets and EMA; only the context side differs. Default: the encoder reads [MASK] in place "
-        "and the predictor reads its states (BERT / data2vec style). Visible-only: the encoder never sees the masked "
-        "spans and the predictor is queried by a learned mask token + position (I-JEPA style). A 3-epoch pilot with "
-        "visible-only + last-layer targets collapsed; this tests visible-only with the stabilizing top-8 targets.",
-        ["es_top8", "es_top8_vis", "mse_top8", "mse_top8_vis"],
-        [("es_top8", "es_top8_vis"), ("mse_top8", "mse_top8_vis")],
-        "[MASK] context"),
+    "vs_baselines": (
+        "Energy T-JEPA vs the baselines",
+        "Every baseline uses the same BERT-base backbone, sentences, epochs, effective batch, optimizer and "
+        "schedule. BERT: masked language modelling (15%, 80/10/10). InfoNCE: unsupervised SimCSE on raw text. "
+        "data2vec: linear head, Smooth L1, top-10 FFN targets, BERT masking. Naive T-JEPA MSE: the T-JEPA "
+        "architecture with squared error on last-layer targets. Δ = Energy T-JEPA − baseline.",
+        ["energy_topk", "bert_mlm", "infonce", "d2v", "mse_last"],
+        [("bert_mlm", "energy_topk"), ("infonce", "energy_topk"), ("d2v", "energy_topk"), ("mse_last", "energy_topk")],
+        "baseline"),
 }
 
-# color = objective / anti-collapse (the comparison the paper is about)
-OBJ_COLOR = {"energy": C1, "mse": C2, "data2vec": C3, "energy_sigreg": C4}
-# line style + marker = target (and context: dotted ▲ = visible-only context, top-8 targets)
-TARGET_LS = {"data2vec": "-", "last_layer": "--", "data2vec_ffn": "-", "data2vec_vis": ":"}
-TARGET_MARKER = {"data2vec": "o", "last_layer": "s", "data2vec_ffn": "D", "data2vec_vis": "^"}
-TARGET_NAME = {"data2vec": "top-8", "last_layer": "last layer", "data2vec_ffn": "top-10 FFN",
-               "data2vec_vis": "top-8, visible-only"}
+# color = objective (the comparison the paper is about); line style + marker = target
+OBJ_COLOR = {"energy": C1, "mse": C2, "data2vec": C3, "bert_mlm": C4, "infonce": MUTED}
+TARGET_LS = {"data2vec": "-", "last_layer": "--", "data2vec_ffn": "-", "mlm": "-", "nce": "-"}
+TARGET_MARKER = {"data2vec": "o", "last_layer": "s", "data2vec_ffn": "D", "mlm": "P", "nce": "X"}
+TARGET_NAME = {"data2vec": "top-8", "last_layer": "last layer", "data2vec_ffn": "top-10 FFN", "mlm": "—", "nce": "—"}
 
-# contrasts: (title, A = reference, B); Δ = acc(B) − acc(A)
+# contrasts: (title, A = reference, B); Δ = score(B) − score(A)
 CONTRASTS = [
-    ("objective (top-8 targets)",      "mse_top8", "es_top8"),
-    ("objective (last-layer targets)", "mse_last", "es_last"),
-    ("target (Energy T-JEPA)",         "es_top8",  "es_last"),
-    ("target (point MSE)",             "mse_top8", "mse_last"),
+    ("objective (top-8 targets)",      "mse_topk",    "energy_topk"),
+    ("objective (last-layer targets)", "mse_last",    "energy_last"),
+    ("target (Energy T-JEPA)",         "energy_last", "energy_topk"),
+    ("target (T-JEPA MSE)",            "mse_last",    "mse_topk"),
 ]
 
 
@@ -129,7 +107,7 @@ def cmd_preds(args):
     from transformers import BertTokenizerFast
     from paired_test import predictions
 
-    grid = Path(args.grid_dir)
+    grid = Path(args.run_dir)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     for name in ALL_ARMS:
         ckpt = grid / name / f"backbone_ep{args.epoch:03d}.pt"
@@ -150,16 +128,18 @@ def cmd_preds(args):
 # ── report (CPU) ──────────────────────────────────────────────────────────────
 
 def collapse_status(diag: list[dict]) -> tuple[str, str]:
-    """Final-state classification (thresholds stated in GRID.md) + the worst transient dip."""
+    """Final-state classification + the worst transient dip. Token statistics come from the
+    targets when the model has a target encoder, else from the backbone (BERT, InfoNCE)."""
     if not diag:
         return "n/a", ""
     ref, end = diag[0], diag[-1]
+    tok = "target_tok" if "target_tok/std" in end else "backbone_tok"
     min_pr = min(d["backbone_sent/pr"] for d in diag)
     dip = f"min sentence PR {min_pr:.1f} (start {ref['backbone_sent/pr']:.1f})"
-    if end["target_tok/std"] < 0.1 or end["backbone_sent/cos"] > 0.99:
+    if end[f"{tok}/std"] < 0.1 or end["backbone_sent/cos"] > 0.99:
         return "complete collapse", dip
     if (end["backbone_sent/pr"] < 0.25 * ref["backbone_sent/pr"]
-            or end["target_tok/norm_rank"] < 0.25 * ref["target_tok/norm_rank"]):
+            or end[f"{tok}/norm_rank"] < 0.25 * ref[f"{tok}/norm_rank"]):
         return "dimensional collapse", dip
     return "no collapse", dip
 
@@ -252,9 +232,9 @@ def fig_interaction(arms, tasks, ep, out):
 
 def interaction_bootstrap(u: dict, n_boot=2000, seed=0):
     """(ES − MSE)|last − (ES − MSE)|top-8 on the same test units, paired bootstrap 95% CI."""
-    f = lambda idx=None: ((unit_score(u["es_last"], idx) - unit_score(u["mse_last"], idx))
-                          - (unit_score(u["es_top8"], idx) - unit_score(u["mse_top8"], idx)))
-    boots = paired_bootstrap(f, n_units(u["es_top8"]), n_boot, seed)
+    f = lambda idx=None: ((unit_score(u["energy_last"], idx) - unit_score(u["mse_last"], idx))
+                          - (unit_score(u["energy_topk"], idx) - unit_score(u["mse_topk"], idx)))
+    boots = paired_bootstrap(f, n_units(u["energy_topk"]), n_boot, seed)
     lo, hi = np.percentile(boots, [2.5, 97.5])
     return f(), float(lo), float(hi)
 
@@ -287,7 +267,194 @@ def contrast_table(rows, label_of, title_of=None):
                 "(examples, sentences or questions). Scores × 100."]
 
 
-# ── extra comparisons (data2vec baseline, EMA vs SIGReg) ─────────────────────
+# ── centroid degeneracy: the mechanism test ──────────────────────────────────
+
+CD_TABLE = [   # (unit key, column label)
+    ("centroid_gap", "centroid gap"),
+    ("offmanifold", "dist. to nearest completion"),
+    ("pred_norm", "‖mean output‖/‖z*‖"),
+    ("sample_norm", "‖output‖/‖z*‖"),
+    ("n_modes", "completions covered"),
+]
+
+
+def centroid_path(run: Path, epoch: int, name: str) -> Path:
+    return run / name / f"centroid_ep{epoch:03d}.pt"
+
+
+def _boot_mean(x: np.ndarray, n_boot=2000, seed=0):
+    """Mean with a bootstrap 95% CI over probes."""
+    rng = np.random.default_rng(seed)
+    b = x[rng.integers(0, len(x), (n_boot, len(x)))].mean(1)
+    return float(x.mean()), float(np.percentile(b, 2.5)), float(np.percentile(b, 97.5))
+
+
+def _hi(units):
+    return units["entropy"] >= np.median(units["entropy"])
+
+
+def fig_centroid(arms, out):
+    """Centroid-degeneracy metrics over training (ambiguous half of the probes) + encoder-level merging."""
+    fig, axes = plt.subplots(2, 3, figsize=(15, 7.6))
+    a = axes.ravel()
+    pred = {n: x for n, x in arms.items() if n in PREDICTIVE}
+    plot_lines(a[0], pred, "diag", "cd/centroid_gap_hi", "Centroid gap, ambiguous positions (> 0 = centroid)")
+    a[0].axhline(0, color=MUTED, lw=1)
+    legend(a[0], loc="best")
+    plot_lines(a[1], pred, "diag", "cd/offmanifold_hi", "Distance to nearest plausible completion (ambiguous)")
+    plot_lines(a[2], pred, "diag", "cd/sample_norm_hi", "‖output‖ / ‖target‖, ambiguous (< 1 = shrunk)")
+    a[2].axhline(1.0, color=MUTED, ls=":", lw=1)
+    plot_lines(a[3], pred, "diag", "cd/n_modes_hi", "Plausible completions covered by the K outputs")
+    plot_lines(a[4], pred, "diag", "cd/tgt_alt_spread_rel",
+               "Spread of plausible completions — target space (↓ = merging)")
+    plot_lines(a[5], arms, "diag", "cd/bb_alt_spread_rel",
+               "Spread of plausible completions — backbone, all models (↓ = merging)")
+    legend(a[5], loc="best")
+    fig.suptitle("Centroid degeneracy over training — fixed probe set, one word masked, plausible completions "
+                 "from an oracle MLM", fontsize=11, color=INK, x=0.01, ha="left")
+    fig.tight_layout()
+    fig.savefig(out, dpi=140, facecolor="white")
+    plt.close(fig)
+
+
+def fig_centroid_ambiguity(arms, cunits, out):
+    """End of training: each metric on the less vs more ambiguous half of the probes (bars = 95% CI)."""
+    names = [n for n in PREDICTIVE if n in cunits]
+    keys = [("centroid_gap", "Centroid gap (> 0 = centroid)"), ("offmanifold", "Distance to nearest completion"),
+            ("sample_norm", "‖output‖ / ‖target‖")]
+    fig, axes = plt.subplots(1, len(keys), figsize=(5.2 * len(keys), 4.4))
+    for ax, (k, title) in zip(axes, keys):
+        for x, n in enumerate(names):
+            u, hi = cunits[n], _hi(cunits[n])
+            for off, mask, alpha, lab in ((-0.17, ~hi, 0.45, "less ambiguous"), (0.17, hi, 1.0, "more ambiguous")):
+                m, lo_, hi_ = _boot_mean(u[k][mask])
+                ax.bar(x + off, m, width=0.32, color=arms[n]["color"], alpha=alpha,
+                       yerr=[[m - lo_], [hi_ - m]], capsize=3, ecolor=INK,
+                       label=lab if (x == 0 and k == keys[0][0]) else None)
+        ax.axhline(0 if k == "centroid_gap" else (1.0 if k == "sample_norm" else 0), color=MUTED, lw=1)
+        ax.set_xticks(range(len(names)), [arms[n]["label"] for n in names], rotation=30, ha="right", fontsize=7)
+        style(ax, title, xlabel="")
+    legend(axes[0], loc="best")
+    fig.suptitle("Centroid degeneracy at the end of training, by ambiguity of the masked position "
+                 "(faded = less ambiguous half)", fontsize=11, color=INK, x=0.01, ha="left")
+    fig.tight_layout()
+    fig.savefig(out, dpi=140, facecolor="white")
+    plt.close(fig)
+
+
+def _verdict(ok: bool | None) -> str:
+    return {True: "**PASS**", False: "**FAIL**", None: "inconclusive (CI includes 0)"}[ok]
+
+
+def _sign(lo, hi, positive=True):
+    """True if the CI lies on the expected side of 0, False if on the other side, None if it straddles 0."""
+    if lo > 0:
+        return positive
+    if hi < 0:
+        return not positive
+    return None
+
+
+def section_centroid(all_arms, cunits, cunits0, epoch, number, out_dir) -> tuple[list[str], list[str]]:
+    if not any(n in cunits for n in PREDICTIVE):
+        return ([f"## {number}. Centroid degeneracy", "",
+                 f"No `centroid_ep{epoch:03d}.pt` found: set `logging.centroid_probes` and re-run.", ""], [])
+    fig_centroid(all_arms, out_dir / "fig_centroid.png")
+    fig_centroid_ambiguity(all_arms, cunits, out_dir / "fig_centroid_ambiguity.png")
+    L = [f"## {number}. Centroid degeneracy — the mechanism test", "",
+         "Fixed probe set: validation sentences with one whole word masked. An oracle MLM (frozen pretrained "
+         "bert-base-uncased, used only to build this set) proposes the plausible completions and the ambiguity "
+         "(entropy) of each position. Each completion is encoded by the model's own target encoder, giving the "
+         "plausible targets z₁…z_M. *Centroid gap* = cos(output, p-weighted centroid of the z_m) − max_m "
+         "cos(output, z_m): positive means the output sits nearer the centroid than any completion (centroid "
+         "degeneracy), negative means it sits on a specific completion. For the energy score every sample is "
+         "scored; for point predictors the single output. `_hi` = the more ambiguous half of the probes. "
+         "Values with 95% bootstrap CIs over probes.", "",
+         f"**At epoch {epoch}**", "",
+         "| arm | " + " | ".join(f"{lab} (lo)" if k in ("centroid_gap", "offmanifold") else lab
+                                for k, lab in CD_TABLE) + " | " + " | ".join(
+             f"{lab} (hi)" for k, lab in CD_TABLE[:2]) + " | target spread | backbone spread |",
+         "|---|" + "---|" * (len(CD_TABLE) + 4)]
+    for n in [x for x in ALL_ARMS if x in cunits]:
+        u = cunits[n]
+        hi = _hi(u)
+        cells = []
+        for k, _ in CD_TABLE:
+            if k not in u:
+                cells.append("—")
+                continue
+            mask = ~hi if k in ("centroid_gap", "offmanifold") else hi
+            m, lo_, hi_ = _boot_mean(u[k][mask])
+            cells.append(f"{m:+.3f} [{lo_:+.3f}, {hi_:+.3f}]" if k == "centroid_gap" else f"{m:.3f}")
+        for k, _ in CD_TABLE[:2]:
+            if k in u:
+                m, lo_, hi_ = _boot_mean(u[k][hi])
+                cells.append(f"{m:+.3f} [{lo_:+.3f}, {hi_:+.3f}]" if k == "centroid_gap" else f"{m:.3f}")
+            else:
+                cells.append("—")
+        cells.append(f"{u['tgt_alt_spread_rel'].mean():.3f}" if "tgt_alt_spread_rel" in u else "—")
+        cells.append(f"{u['bb_alt_spread_rel'].mean():.3f}")
+        L.append(f"| {all_arms[n]['label']} | " + " | ".join(cells) + " |")
+    L.append("")
+
+    # paired contrasts on the same probes: Energy − MSE, ambiguous half
+    L += ["**Energy − MSE on the same probes (ambiguous half; 95% paired bootstrap CI)**", "",
+          "| target | centroid gap Δ | distance to nearest completion Δ | ‖output‖/‖z*‖ Δ |", "|---|---|---|---|"]
+    paired = {}
+    for tgt, e, m_ in (("top-8", "energy_topk", "mse_topk"), ("last layer", "energy_last", "mse_last")):
+        if e in cunits and m_ in cunits:
+            hi = _hi(cunits[e])
+            row = []
+            for k in ("centroid_gap", "offmanifold", "sample_norm"):
+                d = cunits[e][k][hi] - cunits[m_][k][hi]
+                paired[tgt, k] = _boot_mean(d)
+                row.append("{:+.3f} [{:+.3f}, {:+.3f}]".format(*paired[tgt, k]))
+            L.append(f"| {tgt} | " + " | ".join(row) + " |")
+    L.append("")
+
+    # encoder-level merging: change in the spread of plausible completions from epoch 0, per probe
+    merge = {}
+    if cunits0:
+        L += [f"**Encoder-level merging: change in the spread of plausible completions, epoch 0 → {epoch}** "
+              "(target space; negative = the encoder merged distinctions between plausible completions)", "",
+              "| arm | Δ spread [95% CI] |", "|---|---|"]
+        for n in [x for x in PREDICTIVE if x in cunits and x in cunits0]:
+            merge[n] = _boot_mean(cunits[n]["tgt_alt_spread_rel"] - cunits0[n]["tgt_alt_spread_rel"])
+            L.append(f"| {all_arms[n]['label']} | {merge[n][0]:+.3f} [{merge[n][1]:+.3f}, {merge[n][2]:+.3f}] |")
+        L.append("")
+
+    # pre-registered criteria
+    L += ["**Pre-registered criteria**", ""]
+    for n, tgt in (("mse_topk", "top-8"), ("mse_last", "last layer")):
+        if n in cunits:
+            u, hi = cunits[n], _hi(cunits[n])
+            m, lo_, hi_ = _boot_mean(u["centroid_gap"][hi])
+            L.append(f"- C1 ({all_arms[n]['label']}): MSE outputs are centroids on ambiguous positions "
+                     f"(centroid gap > 0): {m:+.3f} [{lo_:+.3f}, {hi_:+.3f}] → {_verdict(_sign(lo_, hi_))}")
+    for tgt in ("top-8", "last layer"):
+        if (tgt, "centroid_gap") in paired:
+            m, lo_, hi_ = paired[tgt, "centroid_gap"]
+            L.append(f"- C2 ({tgt}): Energy samples are less centroid-like than MSE outputs (Δ gap < 0): "
+                     f"{m:+.3f} [{lo_:+.3f}, {hi_:+.3f}] → {_verdict(_sign(lo_, hi_, positive=False))}")
+    if "mse_topk" in cunits and "mse_topk" in all_arms:
+        status = collapse_status(all_arms["mse_topk"]["diag"])[0]
+        u, hi = cunits["mse_topk"], _hi(cunits["mse_topk"])
+        _, lo_, hi_ = _boot_mean(u["centroid_gap"][hi])
+        ok = status == "no collapse" and lo_ > 0
+        L.append(f"- C3: top-8 normalized targets keep MSE from collapsing ({status}) yet its outputs remain "
+                 f"centroids → {_verdict(ok)}")
+    if "energy_topk" in merge and "mse_topk" in merge and "energy_topk" in cunits0:
+        d = (cunits["energy_topk"]["tgt_alt_spread_rel"] - cunits0["energy_topk"]["tgt_alt_spread_rel"]) - \
+            (cunits["mse_topk"]["tgt_alt_spread_rel"] - cunits0["mse_topk"]["tgt_alt_spread_rel"])
+        m, lo_, hi_ = _boot_mean(d)
+        L.append(f"- C4 (top-8): MSE merges plausible completions more than the energy score (Energy − MSE "
+                 f"change in spread > 0): {m:+.3f} [{lo_:+.3f}, {hi_:+.3f}] → {_verdict(_sign(lo_, hi_))}. "
+                 "Theory (proposal §4) predicts the energy score weakens this incentive, not that it removes it.")
+    L.append("")
+    return L, ["`fig_centroid.png`", "`fig_centroid_ambiguity.png`"]
+
+
+# ── extra comparisons (data2vec baseline, [MASK] vs visible-only) ────────────
 
 def fig_compare_training(arms, heading, out):
     """Diagnostics in the downstream feature space (the backbone): comparable across methods.
@@ -375,7 +542,7 @@ def section_compare(key, number, all_arms, units, tasks, epoch, out_dir) -> tupl
 
 
 def cmd_report(args):
-    grid = Path(args.grid_dir)
+    grid = Path(args.run_dir)
     out_dir = Path(args.out_dir or grid / "report")
     out_dir.mkdir(parents=True, exist_ok=True)
     arms = {n: a for n in ARMS if (a := load_arm(grid, n))}
@@ -391,7 +558,7 @@ def cmd_report(args):
                out_dir / "fig_grid_downstream.png")
     fig_interaction(arms, tasks, ep, out_dir / "fig_grid_interaction.png")
 
-    L = [f"# Objective × target grid — report", "",
+    L = [f"# Scale study — report", "",
          f"Arms found: {', '.join(arms)}. Last common downstream epoch: {ep}. "
          f"Paired tests use the epoch-{args.epoch} backbones.", ""]
 
@@ -436,8 +603,8 @@ def cmd_report(args):
               "| task | metric | ES − MSE, top-8 | ES − MSE, last layer | interaction [95% CI] |", "|---|---|---|---|---|"]
         for t in tasks:
             u = {k: units[k][t][0] for k in ARMS}
-            top8 = unit_score(u["es_top8"]) - unit_score(u["mse_top8"])
-            last = unit_score(u["es_last"]) - unit_score(u["mse_last"])
+            top8 = unit_score(u["energy_topk"]) - unit_score(u["mse_topk"])
+            last = unit_score(u["energy_last"]) - unit_score(u["mse_last"])
             point, lo, hi = interaction_bootstrap(u)
             L.append(f"| {TASK_NAMES[t]} | {METRIC_NAMES[t]} | {100 * top8:+.2f} | {100 * last:+.2f} | "
                      f"{100 * point:+.2f} [{100 * lo:+.2f}, {100 * hi:+.2f}] |")
@@ -449,7 +616,14 @@ def cmd_report(args):
 
     all_arms = {**arms, **{n: a for n in BASELINES if (a := load_arm(grid, n))}}
     figs = ["`fig_grid_training.png`", "`fig_grid_downstream.png`", "`fig_grid_interaction.png`"]
-    for number, key in enumerate(COMPARISONS, start=5):
+    cunits = {n: torch.load(p, weights_only=False)["units"] for n in ALL_ARMS
+              if (p := centroid_path(grid, args.epoch, n)).exists()}
+    cunits0 = {n: torch.load(p, weights_only=False)["units"] for n in ALL_ARMS
+               if (p := centroid_path(grid, 0, n)).exists()}
+    lines, names = section_centroid(all_arms, cunits, cunits0, args.epoch, 5, out_dir)
+    L += lines
+    figs += names
+    for number, key in enumerate(COMPARISONS, start=6):
         lines, names = section_compare(key, number, all_arms, units, tasks, args.epoch, out_dir)
         L += lines
         figs += names
@@ -464,8 +638,8 @@ def main():
     sub = p.add_subparsers(dest="cmd", required=True)
     for name in ("preds", "report"):
         s = sub.add_parser(name)
-        s.add_argument("--grid_dir", default="runs/grid")
-        s.add_argument("--epoch", type=int, default=30, help="backbone epoch used for the paired tests")
+        s.add_argument("--run_dir", default="runs/scale_1M")
+        s.add_argument("--epoch", type=int, default=50, help="final epoch: paired tests and centroid tables")
         if name == "preds":
             s.add_argument("--head_seeds", type=int, default=5)
         else:

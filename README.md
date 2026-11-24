@@ -30,17 +30,10 @@ predictor được hỏi bằng mask token + vị trí, ε chỉ cộng ở đó
 (`jepa_b1`, `jepa_b2`), biến thể `visible_only` + `last_layer` **collapse hoàn toàn trong 500 step**
 với cả MSE lẫn energy score. Bản T-JEPA với `[MASK]` + target thô (`tjepa_paper_b2`) thì collapse theo chiều ở mức câu.
 
-Hai setting chống collapse (§4):
+Chống collapse (§4): **teacher EMA** (τ 0.996 → 1) tạo target theo `model.target`, chạy ở eval mode, với
+**stop-gradient** trên target. Target top-K đã chuẩn hoá làm cho việc collapse trở nên "đắt" (xem §4 của đề cương).
 
-| `--setting` | Target | Gradient qua target | Regularizer |
-|---|---|---|---|
-| `ema`    | EMA encoder (τ 0.996 → 1), theo `model.target` | không (stop-grad) | — |
-| `sigreg` | chính encoder đó (dùng chung, kiểu LeJEPA), **cùng công thức target**, tính ở eval mode (không dropout) | có | `(1−λ)·ES + λ·SIGReg` trên đúng các token target, λ = 0.05 |
-
-Hai setting **chỉ khác nhau ở nguồn target và cơ chế chống sập**; encoder, predictor, loss, masking và công thức target giống hệt.
-Target của `sigreg` được tính ở eval mode để nhiễu dropout không thể "giả" phân phối Gaussian mà SIGReg kiểm định.
-
-Các run 30 epoch `ema` và `ema_beta2` trong `modal_runs/results/` dùng đúng cấu hình mặc định này. Run `sigreg` ở đó dùng **thiết kế cũ** (target là layer cuối thô, có dropout khi tính target) và đã sập ở eval mode; thiết kế hiện tại sửa đúng hai điểm đó.
+Các run 30 epoch `ema` và `ema_beta2` trong `modal_runs/results/` dùng đúng cấu hình mặc định này.
 
 ## Cấu trúc
 
@@ -49,7 +42,7 @@ configs/default.yaml   toàn bộ hyper-parameter (chung cho 2 setting)
 prepare_data.py        ~1M câu tiếng Anh từ C4 → tokenize sẵn (.npy)
 data.py                dataset, length-grouped sampler, span-mask collator
 tjepa.py               EnergyTJEPA: encoders + NoisyPredictor (ε) + EMA
-energy_loss.py         energy_score(), sigreg()
+energy_loss.py         energy_score()
 diagnostics.py         chẩn đoán collapse (eval mode, câu + mask + noise cố định)
 pretrain.py            stage 1 (+ gọi stage 2 mỗi 10 epoch)
 downstream.py          stage 2: freeze backbone, train head 5 epoch
@@ -57,9 +50,12 @@ plot_diagnostics.py    vẽ các đường diagnostics / downstream theo thời 
 analyze_run.py         3 hình phân tích cho 1 run: loss, downstream, biểu diễn
 compare_runs.py        so sánh các run khác nhau một setting (vd. K = 4 vs 8): 3 hình + bảng
 paired_test.py         kiểm định McNemar (cặp, cùng tập test) giữa 2 backbone, nhiều head seed
-run_grid.sh            lưới 2×2 {Energy T-JEPA, point MSE} × {top-8, layer cuối} + EMA vs SIGReg + data2vec; nhiều GPU/máy → GRID.md
-analyze_grid.py        phân tích lưới: hình, McNemar, tương tác (bootstrap), so với data2vec, EMA vs SIGReg
-plot_point_clouds.py   1 ảnh point cloud token + câu: data2vec, T-JEPA MSE, Energy T-JEPA EMA / SIGReg
+baselines.py           baseline BERT MLM và InfoNCE (SimCSE) trên cùng backbone BERT-base
+centroid.py            tập probe (oracle MLM) và các chỉ số centroid degeneracy
+run_scale.sh           thí nghiệm scale: 7 nhánh cùng budget (NUM_TRAIN_SENTENCES, 50 epoch, batch 1024) → SCALE.md
+analyze_scale.py       báo cáo: benchmark, kiểm định ghép cặp, lưới 2×2, cơ chế centroid (tiêu chí C1–C4), so với baseline
+collect_downstream.py  bảng markdown kết quả downstream ở epoch cuối: token (POS, NER), GLUE, QA (SQuAD)
+plot_point_clouds.py   point cloud 2×4 (token + câu): random init, BERT, InfoNCE, data2vec, naive T-JEPA MSE + Energy T-JEPA + 2 đối chứng
 ```
 
 ## Chạy
@@ -70,27 +66,22 @@ pip install -r requirements.txt
 # 0. dữ liệu: 1M câu train + 20k câu val (stream C4, khoảng 10 phút)
 python prepare_data.py --out_dir data/c4_sentences
 
-# 1. kiểm tra batch size vừa GPU (worst case: mọi câu dài max_length=128)
-python pretrain.py --setting sigreg --probe_memory
-python pretrain.py --setting ema    --probe_memory
+# 1. kiểm tra batch size vừa GPU (worst case: mọi câu dài bằng câu dài nhất của corpus, tối đa max_length=128)
+python pretrain.py --setting ema --probe_memory
 
 # 2. stage 1 + stage 2 định kỳ (30 epoch, eval mỗi 10 epoch, head 5 epoch)
 python pretrain.py --setting ema
-python pretrain.py --setting sigreg
 python pretrain.py --setting ema --resume          # chạy tiếp từ runs/ema/last.pt
 
 # 3. vẽ
 python analyze_run.py runs/ema                     # → runs/ema/figures/fig_{loss,downstream,representation}.png
-python plot_diagnostics.py runs/ema runs/sigreg --out diagnostics.png
+python plot_diagnostics.py runs/ema runs/ema_beta2 --out diagnostics.png
 python compare_runs.py runs/ema:β=1 runs/ema_beta2:β=2 --out_dir figures/beta1_vs_beta2
 ```
 
 Đổi hyper-parameter mà không sửa file: `--set optim.batch_size=640 loss.beta=0.5 eval.head=mlp`.
 
-**Batch size**: mặc định 512 cho cả hai setting (giữ bằng nhau để so sánh công bằng). Đã đo trên A100-80GB: peak 44GB (`ema`) và 68GB (`sigreg`, thiết kế cũ) ở worst case L = 128. Thiết kế mới vẫn chạy encoder có gradient trên hai câu (chia thành hai lượt), nên bộ nhớ dự kiến tương đương. Nên đo lại bằng `--probe_memory`.
-Setting `sigreg` tốn bộ nhớ hơn vì encoder chạy có gradient trên cả câu mask lẫn câu sạch
-(batch 2B). Theo ước lượng, 512 vừa với GPU 96GB ở worst case L = 128, nhưng hãy chạy
-`--probe_memory` trên máy thật trước để xác nhận rồi chỉnh lại nếu cần.
+**Batch size**: mặc định 512. Đã đo trên A100-80GB: peak khoảng 44GB ở worst case L = 128. `max_length` = 128 (code tham chiếu và paper dùng 256; câu C4 có p99 khoảng 70 token nên gần như không khác). Nên chạy `--probe_memory` trên máy thật trước.
 
 ### Stage 2 riêng lẻ
 
@@ -122,7 +113,7 @@ Bộ benchmark (backbone đóng băng, head tuyến tính, 5 epoch):
 
 | File | Nội dung |
 |---|---|
-| `logs/train.jsonl` | mỗi 50 step: `loss`, `energy_score`, `attraction`, `pair`, `disp_ratio`, `sigreg`, `pred_cos`, `target_std`, `grad_norm`, `lr`, `tau`, throughput; cùng `es_b1`, `es_b2`, `attraction_b1`, `pair_b1` (score ở β = 1 và 2, bất kể β train) để so sánh giữa các β |
+| `logs/train.jsonl` | mỗi 50 step: `loss`, `energy_score`, `attraction`, `pair`, `disp_ratio`, `pred_cos`, `target_std`, `grad_norm`, `lr`, `tau`, throughput; cùng `es_b1`, `es_b2`, `attraction_b1`, `pair_b1` (score ở β = 1 và 2, bất kể β train) để so sánh giữa các β |
 | `logs/diag.jsonl` | mỗi 1000 step (eval mode, 2048 câu val cố định): loss terms + collapse stats + `collapse_flag` |
 | `logs/val.jsonl` | cuối mỗi epoch: loss trên toàn bộ tập val (mask cố định) |
 | `logs/downstream.jsonl` | epoch 0 (random init), 10, 20, 30: train/test/chance acc từng task |
@@ -142,7 +133,6 @@ Các thống kê được tính cho `target_tok` (không gian target mà predict
 - `cos`: cosine trung bình giữa các cặp ngẫu nhiên, → 1 là collapse.
 - `disp_ratio` = E d(X,X′) / E d(X,z*): → 0 nghĩa là predictor **bỏ qua ε**
   (quay về point predictor, rủi ro §6); ≈ 1 nghĩa là độ phân tán của mẫu đã calibrated.
-- `sigreg_stat`: mức độ Gaussian của marginal target (log cho cả 2 setting).
 - `collapse_flag`: bật khi một metric rank/std tụt xuống dưới 25% giá trị ở step 0. Đây chỉ là
   heuristic; nên xem cả đường cong theo thời gian.
 

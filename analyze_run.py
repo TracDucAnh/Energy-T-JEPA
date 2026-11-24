@@ -217,10 +217,10 @@ def fig_representation(diag, down, tasks, warmup, out):
     style(a[3], "Mean cosine between random pairs  (→1 = collapse)", warmup=warmup)
     legend(a[3], loc="upper right")
 
-    x, y = col(diag, "target_tok/sigreg_stat")
+    x, y = col(diag, "diag/disp_ratio")
     a[4].plot(x, y, color=C1, lw=1.6)
-    a[4].set_yscale("log")
-    style(a[4], "SIGReg statistic of target marginal (higher = less Gaussian)", warmup=warmup)
+    a[4].axhline(1.0, color=MUTED, ls=":", lw=1)
+    style(a[4], "Dispersion ratio, eval-mode diag (1 = calibrated, 0 = point predictor)", warmup=warmup)
 
     pr = {round(r["epoch"]): r["backbone_sent/pr"] for r in diag}
     shown = [t for t in HEADLINE if t in tasks] or tasks[:4]

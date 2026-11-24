@@ -3,7 +3,7 @@
 # Plot loss, collapse diagnostics and downstream accuracy over time for one or
 # more runs (color = run, line style = metric inside a panel).
 #
-#   python plot_diagnostics.py runs/ema runs/sigreg --out diagnostics.png
+#   python plot_diagnostics.py runs/ema runs/ema_beta2 --out diagnostics.png
 # ─────────────────────────────────────────────────────────────────────────────
 
 from __future__ import annotations
@@ -47,7 +47,8 @@ PANELS = [
                                                                 ("backbone_sent/std", "sentences", "--")], False),
     ("Mean pairwise cosine  (→1 = collapse)", "diag", [("target_tok/cos", "target tokens", "-"),
                                                        ("backbone_sent/cos", "sentences", "--")], False),
-    ("SIGReg statistic of target marginal", "diag", [("target_tok/sigreg_stat", "", "-")], True),
+    ("Normalized effective rank", "diag", [("target_tok/norm_rank", "target tokens", "-"),
+                                           ("backbone_sent/norm_rank", "sentences", "--")], False),
     ("Gradient norm", "train", [("grad_norm", "", "-")], True),
 ]
 

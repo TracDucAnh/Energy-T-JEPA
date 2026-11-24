@@ -137,8 +137,7 @@ def fig_representation(runs, out):
     plot_metric(a[4], runs, "diag", "diag/disp_b1", "Dispersion ratio at β = 1 (eval-mode diag, every 1000 steps)")
     a[4].axhline(1.0, color=MUTED, ls=":", lw=1)
     legend(a[4], loc="lower right")
-    plot_metric(a[5], runs, "diag", "target_tok/sigreg_stat", "SIGReg statistic of target marginal")
-    a[5].set_yscale("log")
+    plot_metric(a[5], runs, "diag", "target_tok/pr", "Participation ratio — target tokens")
     legend(a[5], loc="lower right")
     fig.suptitle("Energy T-JEPA — representation & collapse diagnostics: " + " vs ".join(r["label"] for r in runs),
                  fontsize=12, color=INK, x=0.01, ha="left")
