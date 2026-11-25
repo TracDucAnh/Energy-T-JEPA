@@ -34,6 +34,7 @@ import yaml
 from analyze_run import C1, C2, INK, MUTED, METRIC_NAMES, TASK_NAMES, read_jsonl, score, small_multiples, style, tasks_in
 from analyze_scale import _boot_mean, _hi, centroid_path, contrast_rows, contrast_table, units_path
 from collect_downstream import GLUE, QA, TOKEN, glue_avg, table
+from paired_test import with_squad_em
 from downstream import unit_score
 
 # config keys an arm may change, as (dotted key, short name used in labels and figure files)
@@ -106,7 +107,8 @@ def throughput(arm: dict) -> float | None:
 
 
 def load_units(run: Path, epoch: int, names) -> dict:
-    return {n: torch.load(p, weights_only=False)["units"] for n in names if (p := units_path(run, epoch, n)).exists()}
+    return {n: with_squad_em(torch.load(p, weights_only=False)["units"])
+            for n in names if (p := units_path(run, epoch, n)).exists()}
 
 
 # ── preds (GPU) ───────────────────────────────────────────────────────────────
@@ -190,9 +192,10 @@ def section_summary(arms, names, ref, epoch, units, sig) -> tuple[list[str], str
     L = ["## 2. Summary and selection", "",
          f"Δ = arm − reference (`{ref['name']}`) per test set, ×100, mean over 5 head seeds when available "
          "(else the logged head-seed-0 score). *mean Δ* averages the 12 primary metrics (accuracy, F1, MCC, "
-         "Spearman on one scale); *better / worse* counts paired tests significant after Holm (section 4).", "",
-         "| arm | configuration | token avg | GLUE avg | SQuAD F1 | mean Δ vs reference | better / worse (Holm) |",
-         "|---|---|---:|---:|---:|---:|---:|"]
+         "Spearman on one scale; SQuAD counted once, by F1); *better / worse* counts paired tests significant "
+         "after Holm (section 4), SQuAD EM included.", "",
+         "| arm | configuration | token avg | GLUE avg | SQuAD F1 | SQuAD EM | mean Δ vs reference | better / worse (Holm) |",
+         "|---|---|---:|---:|---:|---:|---:|---:|"]
 
     def sc(n, t):
         s = seed_scores(units, n, t)
@@ -203,11 +206,13 @@ def section_summary(arms, names, ref, epoch, units, sig) -> tuple[list[str], str
         rec = final(arms[n], epoch)
         if rec is None:
             continue
-        d = [sc(n, t) - sc(ref["name"], t) for t in tests if sc(n, t) is not None and sc(ref["name"], t) is not None]
+        d = [sc(n, t) - sc(ref["name"], t) for t in tests
+             if t != "squad_em" and sc(n, t) is not None and sc(ref["name"], t) is not None]
         md = float(np.mean(d)) if d else math.nan
         tok = np.mean([score(rec, t) for t in ("pos", "ner") if score(rec, t) is not None])
         b, w = sig.get(n, (0, 0))
         L.append(f"| `{n}` | {label(arms[n], ref)[1]} | {fmt(tok)} | {fmt(glue_avg(rec))} | {fmt(score(rec, 'squad'))} | "
+                 f"{fmt(score(rec, 'squad_em'))} | "
                  f"{fmt(md, 2, sign=True) if n != ref['name'] else '0 (reference)'} | "
                  f"{f'{b} / {w}' if n != ref['name'] else '–'} |")
         if is_mse(arms[n]) or n == ref["name"] or math.isnan(md):

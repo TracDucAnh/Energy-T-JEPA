@@ -1,10 +1,9 @@
 # plot_point_clouds.py
 # ─────────────────────────────────────────────────────────────────────────────
-# Point clouds of the scale-study models on one 2 × 4 canvas per view:
-#   row 1  Random initialization · BERT (MLM) · InfoNCE (SimCSE) · data2vec
-#   row 2  naive T-JEPA (MSE, last layer) · Energy T-JEPA (last layer, control)
-#          · T-JEPA (MSE, top-8, control) · Energy T-JEPA (top-8, main)
-# Row 2 puts each MSE / energy-score pair with the same targets side by side.
+# Point clouds of the scale-study models on one 2 × 5 canvas per view:
+#   row 1  Random initialization · BERT · SpanBERT · data2vec · BootBERT
+#   row 2  VICReg · Barlow Twins · Naive T-JEPA (I-JEPA-style) · T-JEPA MSE (top-8, ours)
+#          · Energy T-JEPA (top-8, ours)
 #   fig_points_tokens.png     token embeddings of pretraining val sentences, colored by lexical category
 #   fig_points_sentences.png  mean-pooled AG News test sentences (the downstream feature), colored by topic
 # Random initialization = an untrained BERT-base with the pretraining seed (the shared starting
@@ -38,17 +37,19 @@ from downstream import load_task
 from tjepa import build_encoder
 
 RANDOM = "random"
-PANELS = [  # (arm, title, subtitle), row-major on the 2 × 4 canvas; the random baseline is always first
-    (RANDOM, "Random initialization", "untrained BERT-base (reference)"),
-    ("bert_mlm", "BERT", "Masked Language Modeling (MLM)"),
-    ("infonce", "InfoNCE", "contrastive, unsupervised SimCSE"),
-    ("d2v", "data2vec", "top-10 FFN targets, Smooth L1"),
-    ("mse_last", "Naive T-JEPA (MSE)", "last-layer targets · baseline"),
-    ("energy_last", "Energy T-JEPA", "last-layer targets · control"),
-    ("mse_topk", "T-JEPA (MSE)", "top-8 targets · control"),
-    ("energy_topk", "Energy T-JEPA (main)", "top-8 targets, energy score β = 1, K = 4"),
+PANELS = [  # (arm, title, subtitle), row-major on the 2 × 5 canvas; the random baseline is always first
+    (RANDOM, "Random init.", "untrained (reference)"),
+    ("bert_mlm", "BERT", "MLM"),
+    ("spanbert", "SpanBERT", "MLM + span boundary"),
+    ("d2v", "data2vec", "latent, top-10 FFN"),
+    ("bootbert", "BootBERT", "latent, EMA last layer"),
+    ("vicreg", "VICReg", "joint embedding"),
+    ("barlow_twins", "Barlow Twins", "joint embedding"),
+    ("naive_tjepa", "Naive T-JEPA", "I-JEPA-style"),
+    ("mse_topk", "T-JEPA MSE (ours)", "top-8, squared error"),
+    ("energy_topk", "Energy T-JEPA (ours)", "top-8, β = 1, K = 4"),
 ]
-NROWS, NCOLS = 2, 4
+NROWS, NCOLS = 2, 5
 CATEGORIES = ["content word", "function word", "punctuation", "subword piece"]
 CAT_COLORS = [C1, C2, C3, C4]
 AG_CLASSES = ["World", "Sports", "Business", "Sci/Tech"]
@@ -158,16 +159,19 @@ def knn_accuracy(Xn: torch.Tensor, y: torch.Tensor, k: int = 10, chunk: int = 20
 
 # ── figure ────────────────────────────────────────────────────────────────────
 
+# font sizes (pt): the 15 in wide canvas is printed at about text width (~0.47 scale)
+FS_TITLE, FS_SUB, FS_STATS, FS_LEGEND = 18, 15, 14.5, 17
+
+
 def style_panel(ax, title, subtitle, lim):
-    ax.set_title(f"{title}\n", fontsize=11, color=INK, loc="left", fontweight="bold")
-    ax.text(0, 1.015, subtitle, transform=ax.transAxes, fontsize=8.5, color=MUTED, ha="left", va="bottom")
+    """Title and subtitle above, no tick labels (PCA coordinates carry no meaning; the axes are shared)."""
+    ax.set_title(f"{title}\n", fontsize=FS_TITLE, color=INK, loc="left", fontweight="bold", pad=2)
+    ax.text(0, 1.012, subtitle, transform=ax.transAxes, fontsize=FS_SUB, color=MUTED, ha="left", va="bottom")
     ax.set_xlim(-lim, lim)
     ax.set_ylim(-lim, lim)
     ax.set_aspect("equal")
     ax.grid(True, color=GRID, linewidth=0.6)
-    ax.tick_params(colors=MUTED, labelsize=7)
-    ax.set_xlabel("PC1", fontsize=8, color=MUTED)
-    ax.set_ylabel("PC2", fontsize=8, color=MUTED)
+    ax.tick_params(length=0, labelbottom=False, labelleft=False)
     for side in ax.spines.values():
         side.set_color(GRID)
 
@@ -179,31 +183,33 @@ def shared_limit(geoms):
 
 def stats_text(g, extra=""):
     ev = g["evr"]
-    return (f"PC1 {100 * ev[0]:.0f}% · PC2 {100 * ev[1]:.0f}% of variance · total var {g['total_var']:.2g}\n"
-            f"eff. rank {g['eff_rank']:.0f} · mean cos {g['mean_cos']:.2f}" + extra)
+    return (f"PC1/2: {100 * ev[0]:.0f}%/{100 * ev[1]:.0f}% · var {g['total_var']:.2g}\n"
+            f"eff. rank {g['eff_rank']:.0f} · cos {g['mean_cos']:.2f}" + extra)
 
 
-def cloud_figure(panels, legend, title, out, size, alpha):
-    """2 × 4 canvas. `panels`: one (title, subtitle, geometry or None, colors, extra text) per slot;
-    all panels share the axes. A missing checkpoint keeps its slot, marked as such."""
-    fig, axes = plt.subplots(NROWS, NCOLS, figsize=(4.6 * NCOLS, 5.0 * NROWS), squeeze=False)
+def cloud_figure(panels, legend, out, size, alpha):
+    """NROWS × NCOLS canvas. `panels`: one (title, subtitle, geometry or None, colors, extra text) per slot;
+    all panels share the axes; the statistics sit under each panel. A missing checkpoint keeps its slot.
+    No figure title: what is plotted belongs in the paper's caption."""
+    n_lines = 2 + max(extra.count("\n") for *_, extra in panels)
+    fig, axes = plt.subplots(NROWS, NCOLS, figsize=(3.0 * NCOLS, 4.05 * NROWS + 0.12 * n_lines), squeeze=False)
+    fig.subplots_adjust(left=0.01, right=0.99, top=0.85, bottom=0.03 + 0.045 * n_lines,
+                        wspace=0.12, hspace=0.38 + 0.11 * n_lines)
     lim = shared_limit([g for _, _, g, _, _ in panels if g is not None])
     for ax, (name, sub, g, cols, extra) in zip(axes.flat, panels):
         style_panel(ax, name, sub, lim)
         if g is None:
-            ax.text(0.5, 0.5, "checkpoint not found", transform=ax.transAxes, ha="center", va="center",
-                    fontsize=10, color=MUTED)
+            ax.text(0.5, 0.5, "checkpoint\nnot found", transform=ax.transAxes, ha="center", va="center",
+                    fontsize=FS_STATS, color=MUTED)
             continue
         order = np.random.default_rng(0).permutation(len(g["coords"]))   # no category painted on top
         ax.scatter(g["coords"][order, 0], g["coords"][order, 1], c=np.asarray(cols)[order],
                    s=size, alpha=alpha, linewidths=0, rasterized=True)
-        ax.text(0.02, 0.02, stats_text(g, extra), transform=ax.transAxes, fontsize=7.5,
-                color=INK, va="bottom", bbox=dict(fc="white", ec="none", alpha=0.85, pad=2))
-    handles = [plt.Line2D([], [], ls="", marker="o", ms=7, color=c, label=l) for l, c in legend]
-    fig.text(0.01, 0.995, title, fontsize=12, color=INK, ha="left", va="top")
-    fig.legend(handles=handles, loc="upper left", ncol=len(handles), frameon=False, fontsize=10,
-               bbox_to_anchor=(0.005, 0.975), labelcolor=INK)
-    fig.tight_layout(rect=(0, 0, 1, 0.94), h_pad=3.0)
+        ax.text(0, -0.03, stats_text(g, extra), transform=ax.transAxes, fontsize=FS_STATS,
+                color=INK, ha="left", va="top", linespacing=1.15)
+    handles = [plt.Line2D([], [], ls="", marker="o", ms=11, color=c, label=l) for l, c in legend]
+    fig.legend(handles=handles, loc="upper center", ncol=len(handles), frameon=False, fontsize=FS_LEGEND,
+               bbox_to_anchor=(0.5, 1.0), labelcolor=INK, handletextpad=0.3, columnspacing=1.8)
     fig.savefig(out, dpi=200, facecolor="white")
     plt.close(fig)
 
@@ -264,19 +270,17 @@ def main():
         for g in (g_t, g_s):
             g.pop("Xn")
         tok_panels.append((name, sub, g_t, tok_colors, ""))
-        sent_panels.append((name, sub, g_s, sent_colors, f"\n10-NN topic accuracy {100 * knn:.1f}% (chance 25%)"))
+        sent_panels.append((name, sub, g_s, sent_colors, f"\n10-NN acc. {100 * knn:.1f}%"))
         print(f"{name} ({sub}): token eff. rank {g_t['eff_rank']:.0f}, cos {g_t['mean_cos']:.2f}; "
               f"sentence 10-NN acc {knn:.3f}", flush=True)
 
     n_tok = len(tok_colors)
-    cloud_figure(tok_panels, list(zip(CATEGORIES, CAT_COLORS)),
-                 f"Token embeddings at epoch {args.epoch}: {n_tok:,} tokens from {len(tok_seqs):,} {source} "
-                 "(L2-normalized, PCA, shared axes)", out_dir / "fig_points_tokens.png",
-                 size=0.8 if n_tok > 30000 else 2, alpha=0.25 if n_tok > 30000 else 0.35)
-    cloud_figure(sent_panels, list(zip(AG_CLASSES, AG_COLORS)),
-                 f"Sentence embeddings at epoch {args.epoch}: mean-pool of {len(sent_y):,} AG News test sentences, "
-                 "balanced (the downstream feature; L2-normalized, PCA, shared axes)", out_dir / "fig_points_sentences.png",
-                 size=3, alpha=0.45)
+    cloud_figure(tok_panels, list(zip(CATEGORIES, CAT_COLORS)), out_dir / "fig_points_tokens.png",
+                 size=0.5 if n_tok > 30000 else 1.2, alpha=0.25 if n_tok > 30000 else 0.35)
+    cloud_figure(sent_panels, list(zip(AG_CLASSES, AG_COLORS)), out_dir / "fig_points_sentences.png",
+                 size=2, alpha=0.45)
+    print(f"epoch {args.epoch}: {n_tok:,} tokens from {len(tok_seqs):,} {source}; "
+          f"{len(sent_y):,} AG News test sentences (for the captions)")
     print(f"saved {out_dir / 'fig_points_tokens.png'} and {out_dir / 'fig_points_sentences.png'}")
 
 

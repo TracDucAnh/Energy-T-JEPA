@@ -4,6 +4,7 @@
 \usepackage{amsmath,amssymb,amsthm}
 \usepackage{tikz}
 \usepackage{booktabs}
+\usepackage{graphicx}
 \usepackage{microtype}
 \usepackage[colorlinks=true,allcolors=blue]{hyperref}
 
@@ -70,9 +71,9 @@ at each masked position $p_j$ to a prediction of the target representation:
 \qquad
 \hat z_T^{(j)} = g_\phi(\zC, p_j),
 \end{equation}
-with $\bar\theta \leftarrow \tau\bar\theta + (1-\tau)\theta$. Figure~\ref{fig:arch} shows the
-architecture; everything in it is retained by this proposal except the shaded loss block and a
-single noise channel into the predictor.
+with $\bar\theta \leftarrow \tau\bar\theta + (1-\tau)\theta$. Figure~\ref{fig:etjepa} shows the
+architecture; this proposal retains the encoders, masking, EMA and stop-gradient, and changes only
+the loss and a single noise channel into the predictor.
 
 \paragraph{Relation to data2vec and I-JEPA.}
 This instantiation is deliberately close to data2vec (Baevski et al., 2022). The context encoder
@@ -106,70 +107,6 @@ single-seed pilot it collapsed completely within 500 steps under both the square
 energy score. The present design trained stably for 30 epochs under both objectives. The choice is
 therefore empirical, and Section~\ref{sec:plan} tests it directly.
 
-\begin{figure}[t]
-\centering
-\begin{tikzpicture}[
-  font=\small,
-  box/.style={draw, rounded corners=2pt, minimum height=8mm, minimum width=20mm, align=center},
-  enc/.style={box, fill=blue!8, minimum width=24mm},
-  lossbox/.style={box, fill=orange!15, draw=orange!60!black, thick, minimum width=30mm},
-  tok/.style={draw, minimum size=5.5mm, inner sep=0pt, font=\scriptsize},
-  mask/.style={tok, fill=gray!35},
-  ar/.style={-{Stealth[length=2mm]}, thick}
-]
-
-% --- input sequences -------------------------------------------------
-\node[font=\footnotesize] at (-2.1,1.5) {masked input $\tilde x$};
-\foreach \i/\t [count=\c from 0] in {0/The, 1/cat, 2/?, 3/on, 4/the, 5/mat} {
-  \ifnum\i=2
-    \node[mask] at (\c*0.62, 0.95) {\tiny\texttt{[M]}};
-  \else
-    \node[tok] at (\c*0.62, 0.95) {\t};
-  \fi
-}
-
-\node[font=\footnotesize] at (-2.1,-1.1) {full input $x$};
-\foreach \i/\t [count=\c from 0] in {0/The, 1/cat, 2/sat, 3/on, 4/the, 5/mat} {
-  \ifnum\i=2
-    \node[tok, fill=green!20] at (\c*0.62, -0.65) {\t};
-  \else
-    \node[tok] at (\c*0.62, -0.65) {\t};
-  \fi
-}
-
-% --- encoders --------------------------------------------------------
-\node[enc] (fc) at (5.4, 0.95) {context encoder\\$f_\theta$};
-\node[enc, fill=blue!4] (ft) at (5.4,-0.65) {target encoder\\$f_{\bar\theta}$ (EMA, $\sg$)};
-
-\draw[ar] (3.35,0.95) -- (fc);
-\draw[ar] (3.35,-0.65) -- (ft);
-
-% --- predictor -------------------------------------------------------
-\node[box, fill=blue!8] (pred) at (9.1, 0.95) {predictor $g_\phi$\\$(\zC, p_j, \varepsilon)$};
-\draw[ar] (fc) -- node[above, font=\scriptsize] {$\zC$} (pred);
-
-\node[font=\scriptsize, align=center] (noise) at (9.1, 2.35) {$\varepsilon \sim \mathcal{N}(0,I)$\\[-1pt]\textit{(new: latent $z$)}};
-\draw[ar, dashed, draw=orange!70!black] (noise) -- (pred);
-
-% --- loss ------------------------------------------------------------
-\node[lossbox] (loss) at (9.1,-0.65) {objective\\$\mathcal{L}(\hat z, \zT^{(j)})$};
-\draw[ar] (pred) -- node[right, font=\scriptsize] {$\hat z$} (loss);
-\draw[ar] (ft) -- node[above, font=\scriptsize] {$\zT^{(j)}$} (loss);
-
-% EMA feedback
-\draw[ar, dashed, gray] (fc.south) -- node[right, font=\scriptsize, black, pos=0.45] {EMA} (ft.north);
-
-\end{tikzpicture}
-\caption{The T-JEPA architecture. The context encoder reads the sentence with the target span
-replaced by \texttt{[MASK]}. The predictor maps its states at the masked positions $p_j$ to
-predictions. The target encoder (EMA, stop-gradient) reads the full sentence, and its top layers
-are averaged into the target. This proposal leaves the encoders, masking, EMA and stop-gradient
-untouched. It changes the shaded objective and adds a single noise channel
-$\varepsilon$, the latent variable of the original JEPA formulation, so the predictor can emit a
-\emph{distribution} rather than a point.}
-\label{fig:arch}
-\end{figure}
-
 \section{The problem: squared error learns a centroid}
 
 The standard objective is the squared-error latent prediction loss
@@ -196,7 +133,7 @@ g^\star_\phi(\zC,p_j) = \sum_{v \in \mathcal{V}} p(v \mid x_C)\, h_j(v; x_C),
 \end{equation}
 a centroid over plausible completions. When several completions carry non-negligible mass and
 occupy separated directions, this centroid need not correspond to \emph{any} valid completion
-(Figure~\ref{fig:centroid}, left).
+(Figure~\ref{fig:etjepa}, bottom right).
 
 \begin{assumption}[Separated plausible continuations]
 \label{as:sep}
@@ -210,144 +147,6 @@ $\tfrac{1}{2}\alpha^2 m(m-1)\Delta^2$. The predictor cannot touch this floor. Th
 however, can: by mapping distinct completions closer together it shrinks $\Delta$ and lowers the
 loss. Collapse is therefore not an optimisation accident but a descent direction that the
 objective actively rewards.
-
-
-\begin{figure}[t]
-\centering
-\begin{tikzpicture}[
-  font=\small,
-  mode/.style={circle, fill=blue!65, inner sep=1.6pt},
-  cent/.style={cross out, draw=red!80!black, thick,
-               minimum size=6pt, inner sep=0pt},
-  samp/.style={circle, fill=orange!85!black, inner sep=1.2pt},
-  ar/.style={-{Stealth[length=1.8mm]}}
-]
-
-% ===================== LEFT PANEL: MSE =====================
-\begin{scope}
-\draw[rounded corners=3pt, draw=gray!45]
-  (-2.5,-2.75) rectangle (2.5,2.4);
-
-\node[font=\bfseries\footnotesize] at (0,2.08)
-  {squared error ($\beta = 2$)};
-
-\node[mode] (a) at (-1.30, 1.10) {};
-\node[mode] (b) at ( 1.30, 1.10) {};
-\node[mode] (c) at ( 0.00,-0.90) {};
-
-\node[font=\scriptsize] at (-2.00, 1.10) {\textsf{sat}};
-\node[font=\scriptsize] at ( 2.00, 1.10) {\textsf{lay}};
-\node[font=\scriptsize] at ( 0.00,-1.33) {\textsf{rested}};
-
-% Conditional mean / centroid
-\node[cent] (ct) at (0,0.433) {};
-
-\node[
-  font=\scriptsize,
-  text=red!80!black,
-  align=left,
-  anchor=west
-] at (0.22,0.62) {
-  centroid\\[-2pt]
-  $\EE[\zT\mid\zC]$
-};
-
-\draw[ar, gray!70] (a) -- (ct);
-\draw[ar, gray!70] (b) -- (ct);
-\draw[ar, gray!70] (c) -- (ct);
-
-\node[
-  font=\scriptsize,
-  align=center,
-  text=red!80!black,
-  text width=4.3cm
-] at (0,-2.15) {
-  the predictor returns one point:\\[-2pt]
-  no valid completion lives there
-};
-
-\end{scope}
-
-
-% ===================== RIGHT PANEL: ENERGY =====================
-\begin{scope}[xshift=7.6cm]
-
-\draw[rounded corners=3pt, draw=gray!45]
-  (-2.5,-2.75) rectangle (2.5,2.4);
-
-\node[font=\bfseries\footnotesize] at (0,2.08)
-  {energy score ($\beta \in (0,2)$)};
-
-\node[mode] (a2) at (-1.30, 1.10) {};
-\node[mode] (b2) at ( 1.30, 1.10) {};
-\node[mode] (c2) at ( 0.00,-0.90) {};
-
-\node[font=\scriptsize] at (-2.00, 1.10) {\textsf{sat}};
-\node[font=\scriptsize] at ( 2.00, 1.10) {\textsf{lay}};
-\node[font=\scriptsize] at ( 0.00,-1.33) {\textsf{rested}};
-
-% Predicted samples clustered on the modes
-\foreach \p in {
-  (-1.46,1.44),(-1.00,1.36),(-1.52,0.80)
-}
-  \node[samp] at \p {};
-
-\foreach \p in {
-  (1.14,1.46),(1.58,1.32),(1.22,0.78)
-}
-  \node[samp] at \p {};
-
-\foreach \p in {
-  (-0.28,-0.62),(0.30,-0.70),(0.08,-1.16)
-}
-  \node[samp] at \p {};
-
-% ===================== LEGEND =====================
-
-% Attraction
-\draw[ar, orange!80!black]
-  (-2.05,-1.83) -- (-1.72,-1.83);
-
-\node[
-  font=\tiny,
-  align=left,
-  anchor=west
-] at (-1.62,-1.83) {
-  $\EE\|X-z^*\|^\beta$\\[-2pt]
-  attract samples to the target
-};
-
-% Repulsion
-\draw[
-  {Stealth[length=1.6mm]}-{Stealth[length=1.6mm]},
-  gray!65
-] (-2.05,-2.38) -- (-1.72,-2.38);
-
-\node[
-  font=\tiny,
-  align=left,
-  anchor=west
-] at (-1.62,-2.38) {
-  $-\frac12\EE\|X-X'\|^\beta$\\[-2pt]
-  repel samples from each other
-};
-
-\end{scope}
-
-\end{tikzpicture}
-
-\caption{Centroid degeneracy and its repair.
-\textbf{Left:} a point predictor trained with squared
-error must return the conditional mean, which sits between
-separated completions.
-\textbf{Right:} the energy score scores a \emph{sample set};
-the attraction term pulls samples toward the observed target
-while the repulsion term
-$-\frac12\EE\|X-X'\|^\beta$ prevents them
-from piling up on the mean.}
-
-\label{fig:centroid}
-\end{figure}
 
 
 \section{Proposed objective: the energy score}
@@ -412,6 +211,27 @@ built for. With $K \ge 2$ predictor samples $\hat z_k = g_\phi(\zC, p_j, \vareps
 is unbiased already at $K = 2$. Encoders run once per batch, so the added cost is $K$ forward
 passes of the small predictor head. We default to $\beta = 1$ with
 $\|u\| \mapsto \sqrt{\|u\|^2 + \epsilon}$ for differentiability at the origin.
+
+\paragraph{The resulting model.}
+Figure~\ref{fig:etjepa} shows the full Energy T-JEPA: the T-JEPA context and EMA target
+encoders, a shallow transformer predictor that receives one noise draw
+$\varepsilon_k$ per sample, and the estimator \eqref{eq:est} in place of the squared error.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{ETJEPA.png}
+\caption{Energy T-JEPA. The context encoder $f_\theta$ reads the sentence with the target span
+replaced by \texttt{[MASK]}. The predictor $g_\phi$ (a shallow BERT) adds a projected noise draw
+$\varepsilon_k \sim \mathcal{N}(0, I)$ to the context states and emits $K$ samples
+$\hat z^{(j)}_k$ at every masked position $j$. The EMA target encoder $f_{\bar\theta}$ reads the
+full sentence; the top-$K$ layers are layer-normalized and averaged into the target $z^*$, which is
+passed through a stop-gradient. The loss is the energy score estimator \eqref{eq:est}: attraction
+of the samples to $z^*$ minus half the repulsion between samples. Bottom right: a squared-error
+point predictor returns the centroid of separated completions, where no valid completion lives,
+whereas energy-score samples are attracted to the target and repelled from each other, so they
+stay on the modes.}
+\label{fig:etjepa}
+\end{figure}
 
 \section{The key mechanism, and why it needs a second ingredient}
 
@@ -524,6 +344,162 @@ matched across arms.
 \item \textbf{Transfer.} IMDB, SNLI, SQuAD, MTEB/FEVER, MTEB/MS~MARCO against BERT, data2vec and
   VICReg.
 \end{enumerate}
+
+\section{Results: the scale study at 1M sentences}
+\label{sec:results}
+
+\paragraph{Setup.}
+Every arm trains a BERT-base backbone from scratch on the same 1M English C4 sentences (maximum
+length 128) for 50 epochs with effective batch 1024, AdamW (peak learning rate
+$2\times10^{-4}$, warmup then cosine decay) and seed 0. The T-JEPA arms use the architecture of
+Figure~\ref{fig:etjepa}: 25\% span masking read by the context encoder, a 4-layer predictor and
+an EMA teacher ($\tau$: $0.996 \to 1$). Energy T-JEPA uses $\beta = 1$, $K = 4$; T-JEPA MSE is the
+same predictor without $\varepsilon$ ($K = 1$) trained with squared error. As a target ablation,
+both are also trained with last-layer targets (layer-normalized) instead of the top-8 average. The baselines are BERT masked language modelling (15\%,
+80/10/10) and data2vec (linear head, Smooth~$\ell_1$, top-10 FFN targets). Hyperparameters are
+shared across methods and not tuned per method. Each backbone is frozen and evaluated with a
+linear head on POS tagging (UD English-EWT), NER (CoNLL-2003), GLUE (dev sets) and SQuAD~v1.1
+(dev; linear start/end head, 128-token windows; token-overlap F1 and exact match, EM). Paired contrasts use the exact McNemar test for
+accuracies and a paired bootstrap otherwise, with Holm correction over the 48 tests of each family.
+
+\begin{table}[t]
+\centering
+\caption{Downstream results at epoch 50 (frozen backbone, linear head; scores $\times 100$).
+MRPC and QQP report accuracy, STS-B Spearman correlation, CoLA Matthews correlation, NER
+entity-level F1. GLUE avg is the mean over the 8 GLUE tasks (MRPC and QQP: mean of F1 and
+accuracy; MNLI: mean of matched and mismatched). Random init is the untrained backbone (epoch 0).
+Bold: best trained model per column.}
+\label{tab:downstream}
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcc|cccccccccc|cc}
+\toprule
+ & \multicolumn{2}{c|}{Token} & \multicolumn{10}{c|}{GLUE} & \multicolumn{2}{c}{SQuAD} \\
+Model & POS & NER & CoLA & SST-2 & MRPC & STS-B & QQP & MNLI-m & MNLI-mm & QNLI & RTE & \textit{avg} & F1 & EM \\
+\midrule
+Random init                    & 72.1 & 26.1 & 2.6  & 65.5 & 67.2 & 60.7 & 74.4 & 53.2 & 54.8 & 70.7 & 53.8 & 55.8 & 6.7  & 0.8 \\
+\midrule
+BERT (MLM)                     & 93.9 & 62.7 & 26.7 & \textbf{78.3} & \textbf{70.6} & \textbf{69.9} & \textbf{77.2} & \textbf{59.5} & \textbf{61.9} & \textbf{73.8} & 53.4 & 63.6 & 11.9 & 5.5 \\
+data2vec                       & 88.4 & 50.0 & 16.0 & 73.6 & 66.4 & 40.1 & 74.3 & 54.7 & 56.5 & 68.5 & 50.9 & 55.4 & 10.5 & 4.1 \\
+\midrule
+T-JEPA MSE, last layer         & 61.6 & 29.6 & 12.7 & 61.5 & 59.6 & 19.4 & 70.5 & 44.2 & 44.9 & 60.2 & 49.1 & 46.7 & 7.3 & 1.8 \\
+Energy T-JEPA, last layer      & 70.7 & 34.6 & 9.6  & 62.6 & 62.7 & 26.9 & 70.9 & 46.1 & 47.3 & 62.2 & 51.3 & 48.7 & 3.9 & 1.2 \\
+T-JEPA MSE, top-8 (ours)       & \textbf{94.6} & \textbf{65.8} & \textbf{28.7} & 77.9 & \textbf{70.6} & \textbf{69.9} & 77.1 & 58.1 & 60.0 & 73.2 & \textbf{54.5} & \textbf{63.7} & 12.5 & \textbf{7.0} \\
+Energy T-JEPA, top-8 (ours)    & \textbf{94.6} & 65.6 & 28.6 & 78.2 & 69.4 & 65.4 & 76.8 & 58.3 & 59.4 & 73.7 & 53.1 & 62.8 & \textbf{12.7} & 6.8 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\paragraph{The target dominates the objective.}
+With last-layer targets both objectives end \emph{below} the random-initialization backbone on
+most tasks (GLUE avg 46.7 and 48.7 against 55.8), although the diagnostics show no complete
+collapse. Moving to top-8 targets adds 24--33 points on POS, 31--36 on NER, 40--46 on STS-B and
+12--15 on MNLI under either objective (all significant after Holm). With top-8 targets the energy
+score and the squared error are statistically indistinguishable on all 12 test sets (GLUE avg 62.8
+against 63.7; SQuAD F1 12.7 against 12.5, EM 6.8 against 7.0). With last-layer targets the energy score is
+significantly better on POS ($+9.2$), NER ($+5.0$), MNLI-mm ($+2.5$) and QNLI ($+2.3$) but worse on
+SQuAD (F1 $-3.4$; EM 1.2 against 1.8): it softens a poor target without rescuing it.
+
+\paragraph{The mechanism: the centroid is removed at the predictor, not at the encoder.}
+A fixed probe set masks one word per validation sentence; a frozen pretrained MLM, used only to
+build this set, proposes the plausible completions, and each completion is encoded by the model's
+own target encoder. Table~\ref{tab:mechanism} and Figure~\ref{fig:cd} report the outcome. With
+top-8 targets the squared-error output sits nearer the centroid of the plausible completions than
+any of them on ambiguous positions (gap $+0.031$), the gap grows throughout training, and the
+output shrinks to 0.77 of the target norm, as Equation~\eqref{eq:centroid} predicts. Energy samples
+point at specific completions instead (gap $-0.014$; paired difference $-0.044$
+$[-0.049, -0.040]$), keep the target norm, and the $K = 4$ samples cover 2.6 of the 8 proposed
+completions with a dispersion ratio of 0.985. The encoder, however, merges plausible completions
+equally under both objectives ($-0.102$ against $-0.105$), which accounts for the identical
+downstream scores. With last-layer targets the completions are already merged in target space
+(spread 0.14--0.18 against 0.62), so the degeneracy has moved into the encoder, where the energy
+score does not prevent it. This is the limitation stated in Section~4: the scoring rule removes
+centroid degeneracy but not the residual incentive to merge.
+
+\begin{table}[t]
+\centering
+\caption{Centroid degeneracy at epoch 50, on the more ambiguous half of the probes (oracle entropy
+above the median). \emph{Gap}: $\cos(\hat z, c) - \max_m \cos(\hat z, z_m)$ with $c$ the
+probability-weighted centroid of the plausible targets $z_m$; positive means the output is a
+centroid (95\% bootstrap CI). \emph{Covered}: distinct completions nearest to the $K$ outputs.
+\emph{Spread}: spacing of the plausible completions in target space relative to unrelated tokens;
+$\Delta$: its change since epoch 0 (negative: the encoder merges completions).}
+\label{tab:mechanism}
+\small
+\begin{tabular}{lccccc}
+\toprule
+Model & Gap & $\|\hat z\| / \|z^*\|$ & Covered & Spread & $\Delta$ spread \\
+\midrule
+T-JEPA MSE, top-8              & $+0.031$ $[+0.026, +0.035]$ & 0.771 & 1.00 & 0.620 & $-0.105$ \\
+Energy T-JEPA, top-8           & $-0.014$ $[-0.018, -0.009]$ & 1.000 & 2.57 & 0.623 & $-0.102$ \\
+T-JEPA MSE, last layer         & $-0.010$ $[-0.015, -0.006]$ & 0.927 & 1.00 & 0.136 & $-0.586$ \\
+Energy T-JEPA, last layer      & $-0.013$ $[-0.017, -0.009]$ & 0.999 & 2.52 & 0.178 & $-0.545$ \\
+data2vec                       & $-0.042$ $[-0.052, -0.032]$ & 0.850 & 1.00 & 0.516 & $-0.221$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_centroid.png}
+\caption{Centroid degeneracy over training on the fixed probe set (ambiguous positions). The
+squared-error output with top-8 targets drifts toward the centroid and shrinks; energy samples stay
+on the target norm and cover several completions. The bottom row shows the spread of plausible
+completions in target and backbone space: both objectives merge them by the same amount.}
+\label{fig:cd}
+\end{figure}
+
+\paragraph{Baselines.}
+Energy T-JEPA with top-8 targets matches BERT on GLUE avg (62.8 against 63.6). Paired tests favour
+it on the token-level tasks (POS $+0.8$, NER $+2.8$, SQuAD F1 $+0.9$; SQuAD EM 6.8 against 5.5) and favour BERT on
+sentence-pair tasks (MNLI-m $-1.5$, MNLI-mm $-2.4$, QQP F1 $-1.0$), all significant after Holm.
+It is significantly better than data2vec on 8 of the 12 test sets (for instance STS-B $+26$, NER
+$+16$), but data2vec was still improving at epoch 50 under the shared hyperparameters, so this is
+not evidence against data2vec at its own recipe.
+
+\paragraph{Representation geometry.}
+Figures~\ref{fig:points-tok} and~\ref{fig:points-sent} project the frozen last-layer features of
+every model with PCA, after L2 normalization and on shared axes, so a collapsed model would appear
+as a dot. No model collapses, but high effective rank alone does not mean useful structure. At the
+token level, both top-8 T-JEPA arms separate content words, function words and punctuation as
+clearly as BERT does. The last-layer arms keep a high effective rank (352 and 312) yet mix all
+lexical categories into one diffuse cloud, the geometric counterpart of their below-random
+downstream scores. At the sentence level, a probe-free 10-nearest-neighbour topic classifier on AG
+News gives the same ranking as the linear probes: BERT 86.0\%, T-JEPA MSE top-8 81.1\%, Energy
+T-JEPA top-8 79.3\%, data2vec 60.9\%, random initialization 53.2\%, and the last-layer arms 35.7\%
+and 41.3\%, below the untrained backbone. The sentence space of Energy T-JEPA is more anisotropic
+than that of T-JEPA MSE (mean cosine 0.74 against 0.64), which is consistent with its lower STS-B
+score.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_points_tokens.png}
+\caption{Token embeddings at epoch 50: 97{,}351 tokens from 4{,}000 held-out pretraining
+sentences, colored by lexical category (L2-normalized, PCA, shared axes). Top row: random
+initialization, BERT (MLM), an unsupervised SimCSE run from scratch (not used as a baseline:
+dropout views of an untrained encoder are matched trivially), data2vec. Bottom row: T-JEPA MSE and
+Energy T-JEPA with last-layer targets, then with top-8 targets (ours). Each panel reports the
+variance share of the first two components, the effective rank and the mean pairwise cosine.}
+\label{fig:points-tok}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_points_sentences.png}
+\caption{Sentence embeddings at epoch 50: mean-pooled features (the downstream feature) of the
+7{,}600 AG News test sentences, colored by topic (L2-normalized, PCA, shared axes). Same panel
+order as Figure~\ref{fig:points-tok}. Each panel also reports the leave-one-out 10-nearest-neighbour
+topic accuracy in the full feature space (chance 25\%).}
+\label{fig:points-sent}
+\end{figure}
+
+\paragraph{Summary and caveats.}
+At this scale the energy score does what the theory says it should at the predictor: it replaces
+the centroid by samples on specific completions, at no downstream cost. It does not, by itself,
+produce better representations: downstream quality is governed by the target, and the encoder
+merges completions equally under both objectives. These results come from a single pretraining
+seed, untuned shared hyperparameters and dev sets used for reporting. MRPC F1 is not informative
+here (always predicting the positive class gives 81.2), and RTE is at chance for every model.
 
 \section{Risks and honest limitations}
 

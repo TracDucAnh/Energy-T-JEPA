@@ -57,6 +57,14 @@ def paired_bootstrap(fn, n: int, n_boot: int = 2000, seed: int = 0) -> np.ndarra
     return np.array([fn(rng.integers(0, n, n)) for _ in range(n_boot)])
 
 
+def with_squad_em(units: dict) -> dict:
+    """{test: [units per head seed]} plus a SQuAD exact-match test set scored on the same questions
+    as SQuAD F1, so that both SQuAD metrics get paired tests (older unit files lack it)."""
+    if "squad" in units and "squad_em" not in units:
+        units = dict(units, squad_em=[dict(metric="squad_em", em=u["em"], f1=u["f1"]) for u in units["squad"]])
+    return units
+
+
 def paired_compare(ua: dict, ub: dict, n_boot: int = 2000, seed: int = 0) -> dict:
     """Δ = score(B) − score(A) on the same units: paired-bootstrap CI and p, McNemar for per-example accuracy."""
     n = n_units(ua)
@@ -91,7 +99,7 @@ def predictions(ckpt_path: str, tokenizer, eval_cfg: dict, seeds: int, device) -
             out[t] = [units[t] for _, units in per_seed]
             print(f"  {ckpt_path}  {t:8s} score per head seed: "
                   + " ".join(f"{unit_score(u):.4f}" for u in out[t]), flush=True)
-    return out
+    return with_squad_em(out)
 
 
 def main():

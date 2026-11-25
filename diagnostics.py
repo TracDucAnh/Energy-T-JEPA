@@ -22,7 +22,9 @@ import torch.nn.functional as F
 
 
 LOSS_KEYS = ("loss", "energy_score", "attraction", "pair", "pred_cos", "target_std",
-             "es_b1", "es_b2", "attraction_b1", "pair_b1", "mlm_acc", "nce_acc")
+             "es_b1", "es_b2", "attraction_b1", "pair_b1", "mlm_acc",
+             "mlm_loss", "sbo_loss", "sbo_acc", "latent_loss",              # SpanBERT, BootBERT
+             "inv_loss", "var_loss", "cov_loss", "on_diag", "off_diag")     # VICReg, Barlow Twins
 
 
 def _ratios(stats: dict, prefix: str) -> dict:

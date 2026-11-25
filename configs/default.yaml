@@ -9,12 +9,17 @@ data:
   tokenizer: bert-base-uncased
   masking: span             # span: spans of length U[1, max_span_length], all → [MASK]
                             # bert: single tokens, 80% [MASK] / 10% random / 10% kept (data2vec / BERT)
+                            # spanbert: whole-word spans, Geo(0.2) words ≤ 10, 80/10/10 per span (SpanBERT)
+                            # bootbert: spans of Geo(1/3) mod 10 tokens, Binomial(n, mask_ratio) (BootBERT)
+                            # two_views: two independent `span` maskings (VICReg / Barlow Twins)
   mask_ratio: 0.25          # fraction of real tokens masked
   max_span_length: 5        # span length ~ U[1, 5]
+  mask_ratio_max: null      # [masking=two_views] each view masks a ratio ~ U[mask_ratio, mask_ratio_max]
   num_workers: 8
 
 model:
-  family: tjepa              # tjepa (Energy T-JEPA, T-JEPA MSE, data2vec) | bert_mlm | infonce
+  family: tjepa              # tjepa (Energy T-JEPA, T-JEPA MSE, data2vec) | bert_mlm | spanbert | bootbert
+                             # | vicreg | barlow_twins (settings: `baselines` below, BASELINES.md)
   max_length: 128           # BERT position embeddings (C4 sentences: p99 ≈ 70 tokens; ~0.01% are
                             # truncated). The reference code and the paper use 256.
   predictor_dim: 384        # D/2 bottleneck
@@ -42,11 +47,29 @@ loss:
                             # mse: baseline — same backbone, deterministic point predictor (no ε, K = 1),
                             #      squared error ‖ŷ − z‖²/D; beta / num_samples / noise_dim are ignored
                             # smooth_l1: data2vec's Huber loss on a point prediction (use with predictor: linear)
-  infonce_temperature: 0.05 # [family=infonce] SimCSE temperature
   smooth_l1_beta: 4.0       # [objective=smooth_l1] data2vec's Huber threshold (NLP: 4)
   beta: 1.0                 # energy-score exponent, (0, 2); 2.0 = squared error of the mean (ablation)
   num_samples: 4            # K predictor samples per context
   eps: 1.0e-6
+
+baselines:                  # per-family settings of the non-T-JEPA models, from their papers / repos (BASELINES.md)
+  spanbert:                 # facebookresearch/SpanBERT: --pair-loss-weight 1.0 --max-pair-targets 15
+    sbo_weight: 1.0         #   --pair-positional-embedding-size 200
+    max_pair_targets: 15
+    pair_pos_dim: 200
+  bootbert:                 # ltgoslo/boot-bert: mlm_weight 0.1, 4-layer decoder
+    mlm_weight: 0.1
+    decoder_layers: 4
+  vicreg:                   # facebookresearch/vicreg: --mlp 8192-8192-8192, sim/std/cov 25/25/1
+    pooling: mean
+    projector: 8192-8192-8192
+    sim_coeff: 25.0
+    std_coeff: 25.0
+    cov_coeff: 1.0
+  barlow_twins:             # facebookresearch/barlowtwins: --projector 8192-8192-8192; λ 0.005 (paper)
+    pooling: mean
+    projector: 8192-8192-8192
+    lambd: 0.005
 
 ema:
   start: 0.996              # τ linearly 0.996 → 1.0

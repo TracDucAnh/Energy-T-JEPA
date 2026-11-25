@@ -1,6 +1,7 @@
 # pretrain.py
 # ─────────────────────────────────────────────────────────────────────────────
-# Stage 1: pretrain Energy T-JEPA (or a baseline: model.family = bert_mlm | infonce), with
+# Stage 1: pretrain Energy T-JEPA (or a baseline: model.family = bert_mlm | spanbert | bootbert |
+# vicreg | barlow_twins, settings in BASELINES.md), with
 # collapse and centroid-degeneracy diagnostics over time and a frozen-backbone downstream
 # evaluation (stage 2) every `eval.every_epochs`. optim.batch_size is the EFFECTIVE batch;
 # optim.grad_accum (an integer, or "auto" = the smallest that fits in memory) splits it into
@@ -28,7 +29,9 @@ import torch
 import yaml
 from transformers import BertTokenizerFast
 
-from baselines import BertMLM, InfoNCE
+import numpy as np
+
+from baselines import BarlowTwins, BertMLM, BootBERT, SpanBERT, VICReg
 from centroid import centroid_stats, load_probe
 from data import SentenceDataset, SpanMaskCollator, fixed_batches, make_loader
 from diagnostics import evaluate_val_loss, run_diagnostics
@@ -91,17 +94,31 @@ def build_optimizer(model, o: dict, device):
     return opt, decay + no_decay
 
 
+BASELINES = {"bert_mlm": BertMLM, "spanbert": SpanBERT, "bootbert": BootBERT, "vicreg": VICReg,
+             "barlow_twins": BarlowTwins}
+
+
 def build_model(cfg: dict, setting: str):
     m, l = dict(cfg["model"]), dict(cfg["loss"])
     family = m.pop("family", "tjepa")
-    temperature = l.pop("infonce_temperature", 0.05)
-    if family == "bert_mlm":
-        return BertMLM(max_length=m["max_length"])
-    if family == "infonce":
-        return InfoNCE(max_length=m["max_length"], temperature=temperature)
+    if family in BASELINES:      # baseline-specific settings live in cfg["baselines"][family]
+        return BASELINES[family](max_length=m["max_length"], **cfg.get("baselines", {}).get(family, {}))
     if family != "tjepa":
-        raise ValueError(f"model.family must be tjepa, bert_mlm or infonce, got {family!r}")
+        raise ValueError(f"model.family must be tjepa or one of {sorted(BASELINES)}, got {family!r}")
     return EnergyTJEPA(anti_collapse=setting, **m, **l)
+
+
+def collate_kwargs(cfg: dict, tokenizer) -> dict:
+    """SpanMaskCollator settings shared by the loaders, the diagnostics and the memory probes."""
+    d = cfg["data"]
+    kw = dict(mask_token_id=tokenizer.mask_token_id, pad_token_id=tokenizer.pad_token_id,
+              mask_ratio=d["mask_ratio"], max_span_length=d["max_span_length"],
+              masking=d.get("masking", "span"), vocab_size=tokenizer.vocab_size,
+              mask_ratio_max=d.get("mask_ratio_max"))
+    if kw["masking"] == "spanbert":   # whole-word spans need the WordPiece continuation table
+        vocab = tokenizer.convert_ids_to_tokens(list(range(tokenizer.vocab_size)))
+        kw["continuation"] = np.array([t.startswith("##") for t in vocab])
+    return kw
 
 
 def forward_backward(model, batch, scale, amp_dtype, device):
@@ -129,10 +146,8 @@ def worst_case_length(cfg) -> int:
 
 def _worst_case_batch(cfg, tokenizer, n, device):
     """n sentences of worst_case_length, masked like the training data."""
-    d, L = cfg["data"], worst_case_length(cfg)
-    collator = SpanMaskCollator(tokenizer.mask_token_id, tokenizer.pad_token_id, d["mask_ratio"],
-                                d["max_span_length"], seed=0, masking=d.get("masking", "span"),
-                                vocab_size=tokenizer.vocab_size)
+    L = worst_case_length(cfg)
+    collator = SpanMaskCollator(seed=0, **collate_kwargs(cfg, tokenizer))
     seqs = [torch.cat([torch.tensor([tokenizer.cls_token_id]), torch.randint(1000, 30000, (L - 2,)),
                        torch.tensor([tokenizer.sep_token_id])]) for _ in range(n)]
     return {k: v.to(device) for k, v in collator(seqs).items()}
@@ -200,8 +215,7 @@ def check_collapse(stats: dict, ref: dict, frac: float = 0.25) -> bool:
 def probe_memory(model, opt, params, cfg, tokenizer, device, amp_dtype):
     """Run full train steps on worst-case batches (every sentence as long as the longest) with growing batch size."""
     L = worst_case_length(cfg)
-    collator = SpanMaskCollator(tokenizer.mask_token_id, tokenizer.pad_token_id,
-                                cfg["data"]["mask_ratio"], cfg["data"]["max_span_length"], seed=0)
+    collator = SpanMaskCollator(seed=0, **collate_kwargs(cfg, tokenizer))
     total = torch.cuda.get_device_properties(device).total_memory / 2**30
     print(f"GPU memory: {total:.1f} GiB  |  setting={cfg['setting']}  L={L}  K={cfg['loss']['num_samples']}")
     for bs in (128, 256, 384, 512, 640, 768, 896, 1024):
@@ -293,9 +307,7 @@ def main():
     if o["batch_size"] % accum:
         raise ValueError(f"batch_size {o['batch_size']} is not divisible by grad_accum {accum}")
     micro = o["batch_size"] // accum
-    mask_kw = dict(mask_token_id=tokenizer.mask_token_id, pad_token_id=tokenizer.pad_token_id,
-                   mask_ratio=d["mask_ratio"], max_span_length=d["max_span_length"],
-                   masking=d.get("masking", "span"), vocab_size=tokenizer.vocab_size)
+    mask_kw = collate_kwargs(cfg, tokenizer)
     train_loader = make_loader(d["data_dir"], "train", micro, num_workers=d["num_workers"],
                                seed=cfg["seed"], train=True, **mask_kw)
     val_loader = make_loader(d["data_dir"], "val", micro, num_workers=2,
@@ -378,7 +390,8 @@ def main():
                 if not math.isfinite(rec["loss"]):
                     raise FloatingPointError(f"non-finite loss at step {step}: {rec}")
                 logger.write("train", rec)
-                extra = "".join(f"  {k} {rec[k]:.4f}" for k in ("energy_score", "disp_ratio", "mlm_acc", "nce_acc")
+                extra = "".join(f"  {k} {rec[k]:.4f}" for k in ("energy_score", "disp_ratio", "mlm_acc", "sbo_acc",
+                                                                  "latent_loss", "inv_loss", "on_diag")
                                 if k in rec)
                 print(f"ep {epoch + 1:2d} step {step:7d}  loss {rec['loss']:.4f}{extra}  "
                       f"gn {rec['grad_norm']:.2f}  lr {lr:.2e}  {rec['tok_per_s'] / 1e3:.0f}k tok/s",
