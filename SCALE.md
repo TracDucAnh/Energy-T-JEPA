@@ -23,7 +23,7 @@ Bốn nhánh T-JEPA dùng chung một kiến trúc: encoder đọc `[MASK]`, pre
 
 ## 2. Budget chung cho mọi nhánh
 
-Các biến ở đầu `run_scale.sh`; mỗi biến đổi được qua biến môi trường:
+Các biến nằm trong `study_lib.sh` (phần chung của `run_scale.sh` và `run_ablation.sh`); mỗi biến đổi được qua biến môi trường:
 
 | Biến | Mặc định | Ý nghĩa |
 |---|---|---|

@@ -89,10 +89,12 @@ def collect(run: Path, epoch: int | None):
     return final, rows, chance, notes
 
 
-def table(title: str, cols: list[tuple[str, str]], rows, chance, extra: tuple[str, callable] | None = None) -> list[str]:
+def table(title: str, cols: list[tuple[str, str]], rows, chance, extra: tuple[str, callable] | None = None,
+          first_trained: int = 1) -> list[str]:
+    """rows[first_trained:] are the trained models competing for bold (rows before it: references)."""
     heads = [h for h, _ in cols] + ([extra[0]] if extra else [])
     vals = [[num(rec, k) for _, k in cols] + ([extra[1](rec)] if extra else []) for _, _, _, rec in rows]
-    trained = [[v[j] for v in vals[1:] if not math.isnan(v[j])] for j in range(len(heads))]
+    trained = [[v[j] for v in vals[first_trained:] if not math.isnan(v[j])] for j in range(len(heads))]
     best = [max(t) if len(set(t)) > 1 else math.nan for t in trained]   # no bold when every model ties
 
     def cell(x, j=None, bold=False):
@@ -105,7 +107,7 @@ def table(title: str, cols: list[tuple[str, str]], rows, chance, extra: tuple[st
            "|---|---|---:|" + "---:|" * len(heads)]
     for i, ((name, cfg, ep, _), v) in enumerate(zip(rows, vals)):
         out.append(f"| {name} | {cfg} | {'–' if ep is None else ep} | "
-                   + " | ".join(cell(x, j, bold=i > 0) for j, x in enumerate(v)) + " |")
+                   + " | ".join(cell(x, j, bold=i >= first_trained) for j, x in enumerate(v)) + " |")
     ch = [num(chance, k.rsplit("/", 1)[0] + "/chance_score") if k.endswith("/test_score") else math.nan for _, k in cols]
     if any(x > 0 for x in ch):                                 # skip when chance is 0 everywhere (SQuAD)
         out.append("| *Majority class* | *always the most frequent training label* | | "
