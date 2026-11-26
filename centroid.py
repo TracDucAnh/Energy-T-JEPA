@@ -20,7 +20,7 @@
 #   n_modes       number of distinct nearest completions among the K samples (1 for a point)
 #   tgt_alt_spread_rel  spacing of the M completions in TARGET space / spacing of unrelated tokens
 #   bb_alt_spread_rel   same in the downstream feature space (backbone last layer); for every
-#                 model, incl. BERT / InfoNCE. A decrease over training = the encoder MERGES
+#                 model, incl. the MLM and joint-embedding baselines. A decrease over training = the encoder MERGES
 #                 distinctions between plausible completions (the collapse incentive).
 # Every metric is also reported on the more ambiguous half (suffix _hi, oracle entropy ≥ median)
 # and the less ambiguous half (_lo). d(·,·) is the RMS distance ‖u − v‖ / √D.

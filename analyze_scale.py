@@ -2,7 +2,8 @@
 # ─────────────────────────────────────────────────────────────────────────────
 # Analysis of the scale study produced by run_scale.sh (see SCALE.md):
 # the 2×2 grid {Energy T-JEPA, T-JEPA MSE} × {top-8, last-layer targets}, the baselines
-# (BERT MLM, InfoNCE, data2vec), and the mechanism test of centroid degeneracy.
+# (MLM: BERT, SpanBERT; latent prediction: data2vec, BootBERT; joint embedding: VICReg,
+# Barlow Twins), and the mechanism test of centroid degeneracy.
 #
 #   python analyze_scale.py preds  --run_dir runs/scale_1M   # GPU: per-unit test outcomes
 #   python analyze_scale.py report --run_dir runs/scale_1M   # CPU: figures + report.md
@@ -13,7 +14,7 @@
 #   fig_grid_interaction.png    2×2 objective × target interaction plots at the last epoch
 #   fig_centroid.png            centroid-degeneracy metrics over training + encoder-level merging
 #   fig_centroid_ambiguity.png  the same metrics at the end, low vs high ambiguity
-#   fig_vs_baselines_*.png      Energy T-JEPA vs BERT / InfoNCE / data2vec / naive T-JEPA MSE
+#   fig_vs_baselines_*.png      Energy T-JEPA vs every baseline and the I-JEPA-style T-JEPA MSE
 #   report.md                   end-of-training summary, benchmark, paired contrasts, interaction,
 #                               centroid mechanism (with pre-registered criteria), baselines
 # ─────────────────────────────────────────────────────────────────────────────
@@ -35,41 +36,54 @@ import yaml
 from analyze_run import (C1, C2, C3, C4, INK, MUTED, NOISE_ES, METRIC_NAMES, TASK_NAMES, chance, ci95_score, col,
                          legend, read_jsonl, score, small_multiples, style, tasks_in)
 from downstream import unit_score
-from paired_test import holm, n_units, paired_bootstrap, paired_compare
+from paired_test import holm, n_units, paired_bootstrap, paired_compare, with_squad_em
 
 # name → (label, objective, target): the 2×2 grid
 ARMS = {
-    "energy_topk": ("Energy T-JEPA · top-8 (main)",        "energy", "data2vec"),
-    "mse_topk":    ("T-JEPA MSE · top-8 (data2vec-style)", "mse",    "data2vec"),
+    "energy_topk": ("Energy T-JEPA · top-8 (ours)",        "energy", "data2vec"),
+    "mse_topk":    ("T-JEPA MSE · top-8 (ours)",           "mse",    "data2vec"),
     "energy_last": ("Energy T-JEPA · last layer",          "energy", "last_layer"),
-    "mse_last":    ("naive T-JEPA MSE · last layer",       "mse",    "last_layer"),
+    "mse_last":    ("T-JEPA MSE · last layer",             "mse",    "last_layer"),
 }
+# name → (label, group, kind): color = group, line style + marker = kind
 BASELINES = {
-    "d2v":      ("data2vec",          "data2vec", "data2vec_ffn"),
-    "bert_mlm": ("BERT (MLM)",        "bert_mlm", "mlm"),
-    "infonce":  ("InfoNCE (SimCSE)",  "infonce",  "nce"),
+    "bert_mlm":     ("BERT (MLM)",    "mlm",    "mlm"),
+    "spanbert":     ("SpanBERT",      "mlm",    "span_mlm"),
+    "electra":      ("ELECTRA",       "mlm",    "rtd"),
+    "d2v":          ("data2vec",      "latent", "data2vec_ffn"),
+    "bootbert":     ("BootBERT",      "latent", "boot"),
+    "vicreg":       ("VICReg",        "joint",  "vicreg"),
+    "barlow_twins": ("Barlow Twins",  "joint",  "barlow"),
+    "naive_tjepa":  ("Naive T-JEPA (I-JEPA-style)", "mse", "naive"),
 }
 ALL_ARMS = {**ARMS, **BASELINES}
-PREDICTIVE = ["energy_topk", "energy_last", "mse_topk", "mse_last", "d2v"]   # arms with a predictor + targets
+PREDICTIVE = ["energy_topk", "energy_last", "mse_topk", "mse_last", "naive_tjepa", "d2v", "bootbert"]   # predictor + targets
 
 # extra comparisons: key → (heading, intro, members, pairs (reference, compared), reference name)
 COMPARISONS = {
     "vs_baselines": (
         "Energy T-JEPA vs the baselines",
         "Every baseline uses the same BERT-base backbone, sentences, epochs, effective batch, optimizer and "
-        "schedule. BERT: masked language modelling (15%, 80/10/10). InfoNCE: unsupervised SimCSE on raw text. "
-        "data2vec: linear head, Smooth L1, top-10 FFN targets, BERT masking. Naive T-JEPA MSE: the T-JEPA "
-        "architecture with squared error on last-layer targets. Δ = Energy T-JEPA − baseline.",
-        ["energy_topk", "bert_mlm", "infonce", "d2v", "mse_last"],
-        [("bert_mlm", "energy_topk"), ("infonce", "energy_topk"), ("d2v", "energy_topk"), ("mse_last", "energy_topk")],
+        "schedule (settings: BASELINES.md). MLM: BERT (15% tokens, 80/10/10), SpanBERT (whole-word geometric "
+        "spans + span boundary objective), ELECTRA (replaced token detection, 1/3-width generator). Latent prediction: data2vec (linear head, Smooth L1, top-10 FFN "
+        "targets), BootBERT (masked autoencoder regressing an EMA teacher's last layer + 0.1·MLM). Joint "
+        "embedding: VICReg and Barlow Twins on two independently span-masked views. Naive T-JEPA (I-JEPA-style): "
+        "the context encoder never sees the target span, a mask token + position queries the predictor, "
+        "last-layer LN targets, squared error. Δ = Energy T-JEPA − baseline.",
+        ["energy_topk", "bert_mlm", "spanbert", "electra", "d2v", "bootbert", "vicreg", "barlow_twins", "naive_tjepa"],
+        [(b, "energy_topk") for b in ("bert_mlm", "spanbert", "electra", "d2v", "bootbert", "vicreg", "barlow_twins",
+                                      "naive_tjepa")],
         "baseline"),
 }
 
 # color = objective (the comparison the paper is about); line style + marker = target
-OBJ_COLOR = {"energy": C1, "mse": C2, "data2vec": C3, "bert_mlm": C4, "infonce": MUTED}
-TARGET_LS = {"data2vec": "-", "last_layer": "--", "data2vec_ffn": "-", "mlm": "-", "nce": "-"}
-TARGET_MARKER = {"data2vec": "o", "last_layer": "s", "data2vec_ffn": "D", "mlm": "P", "nce": "X"}
-TARGET_NAME = {"data2vec": "top-8", "last_layer": "last layer", "data2vec_ffn": "top-10 FFN", "mlm": "—", "nce": "—"}
+OBJ_COLOR = {"energy": C1, "mse": C2, "latent": C3, "mlm": C4, "joint": MUTED}
+TARGET_LS = {"data2vec": "-", "last_layer": "--", "data2vec_ffn": "-", "boot": "--", "mlm": "-", "span_mlm": "--",
+             "vicreg": "-", "barlow": "--", "naive": ":", "rtd": "-."}
+TARGET_MARKER = {"data2vec": "o", "last_layer": "s", "data2vec_ffn": "D", "boot": "^", "mlm": "P", "span_mlm": "v",
+                 "vicreg": "X", "barlow": "*", "naive": "x", "rtd": "h"}
+TARGET_NAME = {"data2vec": "top-8", "last_layer": "last layer", "data2vec_ffn": "top-10 FFN", "boot": "last layer",
+               "mlm": "—", "span_mlm": "—", "vicreg": "—", "barlow": "—", "naive": "last layer", "rtd": "—"}
 
 # contrasts: (title, A = reference, B); Δ = score(B) − score(A)
 CONTRASTS = [
@@ -129,7 +143,7 @@ def cmd_preds(args):
 
 def collapse_status(diag: list[dict]) -> tuple[str, str]:
     """Final-state classification + the worst transient dip. Token statistics come from the
-    targets when the model has a target encoder, else from the backbone (BERT, InfoNCE)."""
+    targets when the model has a target encoder, else from the backbone (MLM, joint embedding)."""
     if not diag:
         return "n/a", ""
     ref, end = diag[0], diag[-1]
@@ -425,7 +439,7 @@ def section_centroid(all_arms, cunits, cunits0, epoch, number, out_dir) -> tuple
 
     # pre-registered criteria
     L += ["**Pre-registered criteria**", ""]
-    for n, tgt in (("mse_topk", "top-8"), ("mse_last", "last layer")):
+    for n in ("naive_tjepa", "mse_topk", "mse_last"):
         if n in cunits:
             u, hi = cunits[n], _hi(cunits[n])
             m, lo_, hi_ = _boot_mean(u["centroid_gap"][hi])
@@ -550,7 +564,7 @@ def cmd_report(args):
         raise SystemExit(f"no arm logs under {grid}")
     tasks = [t for t in TASK_NAMES if all(a["down"] and t in tasks_in(a["down"][0]) for a in arms.values())]
     ep = last_epoch(arms)
-    units = {n: torch.load(p, weights_only=False)["units"] for n in ALL_ARMS
+    units = {n: with_squad_em(torch.load(p, weights_only=False)["units"]) for n in ALL_ARMS
              if (p := units_path(grid, args.epoch, n)).exists()}
 
     fig_training(arms, out_dir / "fig_grid_training.png")

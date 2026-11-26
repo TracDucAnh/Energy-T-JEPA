@@ -21,17 +21,22 @@ import math
 from pathlib import Path
 
 RANDOM = "random"
-MODELS = [  # (arm, full name, configuration), the order of the point-cloud canvas
+MODELS = [  # (arm, full name, configuration), by group: MLM · latent prediction · joint embedding · ours
     (RANDOM, "Random initialization", "untrained BERT-base, epoch 0"),
-    ("bert_mlm", "BERT", "Masked Language Modeling (MLM)"),
-    ("infonce", "InfoNCE", "contrastive, unsupervised SimCSE"),
-    ("d2v", "data2vec", "top-10 FFN targets, Smooth L1"),
-    ("mse_last", "Naive T-JEPA (MSE)", "last-layer targets · baseline"),
-    ("energy_last", "Energy T-JEPA", "last-layer targets · control"),
-    ("mse_topk", "T-JEPA (MSE)", "top-8 targets · control"),
-    ("energy_topk", "Energy T-JEPA (main)", "top-8 targets, energy score β = 1, K = 4"),
+    ("bert_mlm", "BERT", "MLM · masked language modeling"),
+    ("spanbert", "SpanBERT", "MLM · span masking + span boundary objective"),
+    ("electra", "ELECTRA", "replaced token detection · 1/3-width generator"),
+    ("d2v", "data2vec", "latent prediction · top-10 FFN targets, Smooth L1"),
+    ("bootbert", "BootBERT", "latent prediction · EMA teacher's last layer + 0.1 MLM"),
+    ("vicreg", "VICReg", "joint embedding · two span-masked views"),
+    ("barlow_twins", "Barlow Twins", "joint embedding · two span-masked views"),
+    ("naive_tjepa", "Naive T-JEPA (I-JEPA-style)", "visible context, mask-token queries, last layer, MSE"),
+    ("mse_last", "T-JEPA (MSE)", "target ablation · last-layer targets"),
+    ("energy_last", "Energy T-JEPA", "target ablation · last-layer targets"),
+    ("mse_topk", "T-JEPA (MSE) (ours)", "top-8 targets, squared error"),
+    ("energy_topk", "Energy T-JEPA (ours)", "top-8 targets, energy score β = 1, K = 4"),
 ]
-RANDOM_SOURCES = ["energy_topk", "energy_last", "mse_topk", "mse_last", "d2v"]   # same init, epoch-0 record
+RANDOM_SOURCES = ["energy_topk", "energy_last", "mse_topk", "mse_last", "naive_tjepa", "d2v"]   # same init, epoch-0 record
 
 # (column header, log key) per table; a log key is "<test>/<field>"
 TOKEN = [("POS · accuracy", "pos/test_score"), ("NER · entity F1", "ner/test_score")]

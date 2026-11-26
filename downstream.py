@@ -342,6 +342,8 @@ def unit_score(units: dict, idx=None) -> float:
         return float(2 * tp / max(2 * tp + fp + fn, 1))
     if m == "squad_f1":
         return float(u["f1"].mean())
+    if m == "squad_em":
+        return float(u["em"].mean())
     raise ValueError(m)
 
 

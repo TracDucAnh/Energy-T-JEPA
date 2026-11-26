@@ -4,15 +4,20 @@ Mục tiêu: chứng minh ở **mức cơ chế** rằng squared error (MSE) gâ
 
 ## 1. Các nhánh
 
-| Vai trò | Nhánh | Mô tả |
+| Nhóm | Nhánh | Mô tả (setting đầy đủ, paper và repo: `BASELINES.md`) |
 |---|---|---|
-| Baseline | `bert_mlm` | BERT, masked language modelling chuẩn (15% token, 80/10/10) |
-| Baseline | `infonce` | InfoNCE chuẩn trên văn bản thô (SimCSE không giám sát): hai view dropout của cùng câu, mean-pool, τ = 0.05, negatives trong batch |
-| Baseline | `d2v` | data2vec theo paper: linear head, Smooth L1 (β = 4), target là output FFN của top-10 block, masking kiểu BERT, EMA 0.999 → 0.9999 |
-| Baseline | `mse_last` | **T-JEPA MSE ngây thơ** (target kiểu I-JEPA): kiến trúc T-JEPA, MSE, target = layer cuối của target encoder (đã LN). Baseline thể hiện rõ nhất centroid degeneracy. |
-| **Mô hình chính** | `energy_topk` | **Energy T-JEPA**: energy score β = 1, K = 4 mẫu, target = top-8 layer của target encoder, mỗi layer LN |
-| Đối chứng | `mse_topk` | T-JEPA MSE với target top-8 đã LN (kiểu data2vec). Kỳ vọng: top-k + LN giữ cho mô hình **không sập**, nhưng MSE **vẫn** tạo centroid. |
-| Đối chứng | `energy_last` | Energy T-JEPA với target layer cuối đã LN |
+| MLM | `bert_mlm` | BERT, masked language modelling chuẩn (15% token, 80/10/10, không NSP) |
+| MLM | `spanbert` | SpanBERT: span trọn từ, độ dài Geo(0.2) ≤ 10 từ, 80/10/10 theo span, MLM + span boundary objective |
+| Replaced token detection | `electra` | ELECTRA (cấu hình Base): generator rộng 1/3 điền 15% token bị che, discriminator (backbone) phát hiện token bị thay; loss = MLM + 50·BCE |
+| Latent prediction | `d2v` | data2vec theo paper: linear head, Smooth L1 (β = 4), target là output FFN của top-10 block, masking kiểu BERT, EMA 0.999 → 0.9999 |
+| Latent prediction | `bootbert` | BootBERT trên encoder BERT: encoder không thấy token bị che, decoder 4 lớp hồi quy lớp cuối của teacher EMA (Smooth L1) + 0.1·MLM |
+| Joint embedding | `vicreg` | VICReg: hai view span-mask độc lập (15–20%), mean-pool, expander 8192-8192-8192, hệ số 25/25/1 |
+| Joint embedding | `barlow_twins` | Barlow Twins: cùng view, projector 8192-8192-8192, λ = 0.005 |
+| JEPA ngây thơ | `naive_tjepa` | **Naive T-JEPA (I-JEPA-style)**: I-JEPA chuyển nguyên sang text. Encoder ngữ cảnh không thấy span bị che, predictor được hỏi bằng mask token + vị trí, target = layer cuối của target encoder (LN), MSE. Baseline thể hiện centroid degeneracy. |
+| **Ours** | `energy_topk` | **Energy T-JEPA**: energy score β = 1, K = 4 mẫu, target = top-8 layer của target encoder, mỗi layer LN |
+| **Ours** | `mse_topk` | T-JEPA MSE với target top-8 đã LN. Kỳ vọng: top-k + LN giữ cho mô hình **không sập**, nhưng MSE **vẫn** tạo centroid. |
+| Ablation target | `mse_last` | T-JEPA MSE với target = layer cuối (đã LN) thay cho top-8: một biến thể của `mse_topk`, encoder vẫn đọc `[MASK]` |
+| Ablation target | `energy_last` | Energy T-JEPA với target layer cuối đã LN |
 
 Bốn nhánh T-JEPA dùng chung một kiến trúc: encoder đọc `[MASK]`, predictor transformer 4 layer, teacher EMA (τ 0.996 → 1) với stop-gradient. Hai yếu tố được thay đổi tạo thành lưới 2×2:
 
@@ -35,7 +40,7 @@ Các biến nằm trong `study_lib.sh` (phần chung của `run_scale.sh` và `r
 
 Chung cho mọi nhánh: backbone BERT-base, seed 0, AdamW (lr 2e-4, cosine, warmup 3500 step), độ dài tối đa 128 token (code tham chiếu và paper dùng 256; câu C4 có p99 khoảng 70 token nên gần như không khác). Các siêu tham số **không được tinh chỉnh riêng** cho từng phương pháp.
 
-Lưu ý về InfoNCE: khi có accumulation, negatives chỉ lấy trong micro-batch, nên số negative bằng `BATCH_SIZE / grad_accum`. Dòng `batch_size=… = a × m` trong `train.log` cho biết số này.
+Lưu ý về VICReg và Barlow Twins: khi có accumulation, BatchNorm của projector và các thống kê phương sai/hiệp phương sai được tính trên micro-batch (`BATCH_SIZE / grad_accum` câu). Dòng `batch_size=… = a × m` trong `train.log` cho biết số này.
 
 ```bash
 NUM_TRAIN_SENTENCES=10000000 GPUS=0,1,2,3 bash run_scale.sh  # 10M câu, mọi nhánh như nhau → runs/scale_10M, results/scale_10M
@@ -104,14 +109,14 @@ Thứ tự công việc của script:
 ## 6. Tài nguyên ước tính
 
 - **Bộ nhớ:** `GRAD_ACCUM=auto` tự chia batch 1024 cho vừa GPU, nên không cần chỉnh tay.
-- **Đĩa:** khoảng 30 GB cho 7 nhánh (mỗi nhánh có 5 backbone khoảng 0,4 GB và `last.pt` khoảng 1,8 GB).
-- **Thời gian** (ước tính thô trên A100, chưa đo với cấu hình này): mỗi nhánh khoảng 3,5–5,5 giờ (Energy và InfoNCE lâu nhất), cộng khoảng 1 giờ benchmark.
+- **Đĩa:** khoảng 55 GB cho 12 nhánh (mỗi nhánh có 5 backbone khoảng 0,4 GB và `last.pt` khoảng 1,8 GB).
+- **Thời gian:** đo ở lần chạy 1M trước (chỉ phần train, 50 epoch): Energy 2,9 giờ, T-JEPA MSE 2,2 giờ, data2vec 2,0 giờ, BERT 1,6 giờ. Các nhánh mới **chưa đo**, ước lượng: SpanBERT khoảng 1,7 giờ; ELECTRA khoảng 2 giờ (thêm generator 1/3 độ rộng); Naive T-JEPA khoảng 2,2 giờ; BootBERT khoảng 2,5 giờ (thêm teacher và decoder); VICReg và Barlow Twins khoảng 3 giờ (hai lượt encoder cùng projector 8192 chiều). Mỗi nhánh cộng thêm phần đánh giá benchmark 6 lần.
 
-| Cấu hình (7 nhánh) | Thời gian ước tính |
+| Cấu hình (12 nhánh) | Thời gian ước tính (chỉ train) |
 |---|---|
-| 1 × A100 | khoảng 30 giờ |
-| 4 × A100 | khoảng 10 giờ |
-| từ 7 × A100 trở lên | khoảng 5–6 giờ (bằng nhánh dài nhất) |
+| 1 GPU | khoảng 28 giờ |
+| 4 GPU | khoảng 8 giờ |
+| từ 12 GPU trở lên | khoảng 3 giờ (bằng nhánh dài nhất) |
 
 ## 7. Output
 
@@ -119,14 +124,15 @@ Hai thư mục tách riêng (đổi bằng `CKPT_DIR=…` và `RESULTS_DIR=…`)
 
 ```
 runs/scale_1M/                      CHECKPOINT (CKPT_DIR, nặng, gitignore)
-├── <arm>/                          bert_mlm, infonce, d2v, mse_last, energy_topk, mse_topk, energy_last
+├── <arm>/                          bert_mlm, spanbert, electra, d2v, bootbert, vicreg, barlow_twins, naive_tjepa,
+│                                   energy_topk, mse_topk, mse_last, energy_last
 │   ├── config.yaml, train.log, last.pt, backbone_ep010…050.pt
 │   ├── centroid_ep000.pt, centroid_ep010…050.pt     chỉ số centroid cho từng probe
 │   └── logs/{train,val,diag,downstream}.jsonl       diag.jsonl có thêm các khoá cd/*
 └── units_ep050_<arm>.pt            kết quả benchmark từng đơn vị (5 head seed) cho kiểm định ghép cặp
 
 results/scale_1M/                   KẾT QUẢ (RESULTS_DIR, nhẹ, gitignore)
-├── fig_points_{tokens,sentences}.png  point cloud 2×4 (random init + 5 baseline + 2 đối chứng)
+├── fig_points_{tokens,sentences}.png  point cloud 2×5 (7 baseline + Naive T-JEPA + 2 ours)
 ├── downstream_tables.md            3 bảng downstream ở epoch cuối (token · GLUE · QA)
 ├── report.md                       kiểm định ghép cặp, lưới 2×2, cơ chế centroid C1–C4, so với baseline
 ├── fig_grid_{training,downstream,interaction}.png
@@ -144,9 +150,9 @@ results/scale_1M/                   KẾT QUẢ (RESULTS_DIR, nhẹ, gitignore)
 3. **Kiểm định ghép cặp trong lưới 2×2:** loss khi giữ nguyên target, và target khi giữ nguyên loss.
 4. **Tương tác loss × target** (bootstrap ghép cặp).
 5. **Centroid degeneracy:** bảng chỉ số (ít / nhiều mơ hồ), Δ Energy − MSE trên cùng probe, mức encoder gộp phương án từ epoch 0, và **kết luận cho C1–C4**.
-6. **Energy T-JEPA so với các baseline:** BERT, InfoNCE, data2vec, T-JEPA MSE ngây thơ, gồm trạng thái cuối, điểm benchmark và kiểm định ghép cặp.
+6. **Energy T-JEPA so với các baseline:** BERT, SpanBERT, data2vec, BootBERT, VICReg, Barlow Twins và T-JEPA MSE kiểu I-JEPA, gồm trạng thái cuối, điểm benchmark và kiểm định ghép cặp. Bảng centroid (mục 5) có thêm BootBERT, một predictor dạng điểm khác.
 
-**Mã hoá màu:** xanh dương = energy score, cam = MSE, xanh lá = data2vec, vàng = BERT, xám = InfoNCE. Nét liền ● = target top-8, nét đứt ■ = target layer cuối.
+**Mã hoá màu:** xanh dương = energy score, cam = MSE, xanh lá = latent prediction (data2vec nét liền, BootBERT nét đứt), vàng = MLM (BERT nét liền, SpanBERT nét đứt), xám = joint embedding (VICReg nét liền, Barlow Twins nét đứt). Với T-JEPA: nét liền ● = target top-8, nét đứt ■ = target layer cuối.
 
 ## 9. Giới hạn
 

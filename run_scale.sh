@@ -6,16 +6,29 @@
 # accumulation chosen automatically if a full batch does not fit), the same optimizer and
 # schedule, seed 0, and the benchmark (POS, NER, GLUE, SQuAD) every EVAL_EVERY epochs.
 #
-#   baselines
-#     bert_mlm     BERT masked language modelling (15%, 80/10/10)
-#     infonce      contrastive InfoNCE on raw text (unsupervised SimCSE), BERT encoder
-#     d2v          data2vec (linear head, Smooth L1, top-10 FFN targets, BERT masking, EMA 0.999→0.9999)
-#     mse_last     naive T-JEPA, MSE, last-layer targets (I-JEPA-style target)  ← centroid degeneracy
-#   main model
-#     energy_topk  Energy T-JEPA: energy score β = 1, K = 4 samples, top-8 layer-normed targets
-#   controls
-#     mse_topk     T-JEPA, MSE, top-8 layer-normed targets (data2vec-style): stable, still a centroid
-#     energy_last  Energy T-JEPA with last-layer (layer-normed) targets
+#   baselines (settings, papers and repos: BASELINES.md)
+#     MLM
+#       bert_mlm      BERT masked language modelling (15% tokens, 80/10/10)
+#       spanbert      SpanBERT: whole-word geometric spans + span boundary objective, no NSP
+#     replaced token detection
+#       electra       ELECTRA: 1/3-width generator fills 15% masked tokens, the discriminator (backbone)
+#                     detects replaced tokens; loss = MLM + 50 · BCE
+#     latent prediction
+#       d2v           data2vec (linear head, Smooth L1, top-10 FFN targets, BERT masking, EMA 0.999→0.9999)
+#       bootbert      BootBERT: masked autoencoder, EMA teacher's last layer (Smooth L1) + 0.1·MLM
+#     joint embedding (two independently span-masked views, mean-pooled; prior text work fine-tunes
+#     pretrained encoders, here they are trained from scratch)
+#       vicreg        VICReg (8192-8192-8192 expander, 25/25/1)
+#       barlow_twins  Barlow Twins (8192-8192-8192 projector, λ = 0.005)
+#     naive_tjepa   Naive T-JEPA (I-JEPA-style): the context encoder never sees the target span, the
+#                   predictor is queried by a mask token + position, last-layer LN targets, MSE
+#                   ← centroid degeneracy
+#   ours
+#     energy_topk   Energy T-JEPA: energy score β = 1, K = 4 samples, top-8 layer-normed targets
+#     mse_topk      T-JEPA MSE: the same with a point predictor and squared error
+#   target ablation (variants of the two above)
+#     mse_last      T-JEPA MSE with last-layer targets
+#     energy_last   Energy T-JEPA with last-layer targets
 # All T-JEPA arms share the architecture: encoder reads [MASK], transformer predictor, EMA teacher.
 #
 # One command does everything: data → training of every arm → point clouds → downstream
@@ -42,26 +55,13 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 STUDY=scale
-# longest arms first (energy score: K = 4 predictor passes; InfoNCE: two encoder passes)
-DEFAULT_ARMS="energy_topk energy_last infonce bert_mlm mse_topk mse_last d2v"
+# longest arms first (energy score: K = 4 predictor passes; BootBERT: teacher + decoder; VICReg / Barlow
+# Twins: two encoder passes)
+DEFAULT_ARMS="energy_topk energy_last bootbert vicreg barlow_twins electra spanbert mse_topk mse_last naive_tjepa d2v \
+bert_mlm"
 source study_lib.sh   # budget (NUM_TRAIN_SENTENCES, EPOCHS, BATCH_SIZE…), folders, work queue, run_study
 
-ES="loss.objective=energy loss.beta=1.0 loss.num_samples=4"
-
-arm_overrides() {
-  case $1 in
-    energy_topk) echo "$ES model.target=data2vec model.target_top_k=8" ;;
-    energy_last) echo "$ES model.target=last_layer" ;;
-    mse_topk)    echo "loss.objective=mse model.target=data2vec model.target_top_k=8" ;;
-    mse_last)    echo "loss.objective=mse model.target=last_layer" ;;
-    d2v)         echo "model.predictor=linear loss.objective=smooth_l1 loss.smooth_l1_beta=4.0 \
-model.target=data2vec_ffn model.target_top_k=10 data.masking=bert data.mask_ratio=0.15 \
-ema.start=0.999 ema.end=0.9999 ema.ramp_frac=0.1" ;;
-    bert_mlm)    echo "model.family=bert_mlm data.masking=bert data.mask_ratio=0.15" ;;
-    infonce)     echo "model.family=infonce" ;;
-    *) echo "unknown arm $1" >&2; return 1 ;;
-  esac
-}
+arm_overrides() { scale_arm_overrides "$1"; }   # the arm table lives in study_lib.sh
 
 # reads $CKPT_DIR, writes only to $RESULTS_DIR (paired-test predictions stay next to the checkpoints)
 analyze() {

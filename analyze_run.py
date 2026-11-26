@@ -18,24 +18,40 @@ from pathlib import Path
 import matplotlib
 
 matplotlib.use("Agg")
+import matplotlib.font_manager
 import matplotlib.pyplot as plt
 import yaml
+
+# every figure of the project (all plotting scripts import this module): Times New Roman for
+# text, STIX (Times-like) for math; the later families only supply glyphs Times New Roman lacks,
+# or replace it on machines without it (Nimbus Roman / Liberation Serif are metric-compatible)
+_installed = {f.name for f in matplotlib.font_manager.fontManager.ttflist}
+plt.rcParams.update({
+    "font.family": [f for f in ("Times New Roman", "Times", "Nimbus Roman", "Liberation Serif", "STIXGeneral",
+                                "DejaVu Serif") if f in _installed] or ["serif"],
+    "mathtext.fontset": "stix",
+})
+if "Times New Roman" not in _installed:
+    print("analyze_run: Times New Roman is not installed, figures fall back to "
+          f"{plt.rcParams['font.family'][0]} (Debian/Ubuntu: apt install ttf-mscorefonts-installer)")
 
 C1, C2, C3, C4 = "#2a78d6", "#eb6834", "#1baf7a", "#eda100"   # fixed categorical order
 INK, MUTED, GRID, SHADE = "#1f1f1e", "#6b6a64", "#e4e3dd", "#f3f2ee"
 # downstream test sets, in display order (new benchmark first; AG News / SNLI only in older runs)
 TASK_NAMES = {"pos": "POS", "ner": "NER", "cola": "CoLA", "sst2": "SST-2", "mrpc": "MRPC", "stsb": "STS-B",
               "qqp": "QQP", "mnli_m": "MNLI-m", "mnli_mm": "MNLI-mm", "qnli": "QNLI", "rte": "RTE",
-              "squad": "SQuAD", "ag_news": "AG News", "snli": "SNLI"}
+              "squad": "SQuAD", "squad_em": "SQuAD", "ag_news": "AG News", "snli": "SNLI"}
 METRIC_NAMES = {"pos": "accuracy", "ner": "entity F1", "cola": "MCC", "sst2": "accuracy", "mrpc": "F1",
                 "stsb": "Spearman", "qqp": "F1", "mnli_m": "accuracy", "mnli_mm": "accuracy", "qnli": "accuracy",
-                "rte": "accuracy", "squad": "F1", "ag_news": "accuracy", "snli": "accuracy"}
+                "rte": "accuracy", "squad": "F1", "squad_em": "EM", "ag_news": "accuracy", "snli": "accuracy"}
 LEGACY_TEST_N = {"sst2": 872, "ag_news": 7600, "snli": 9824}
 HEADLINE = ["mnli_m", "ner", "squad", "sst2"]          # tasks shown when a panel has room for only a few
 
 
 def score(rec: dict, t: str):
     """Primary test metric of task t in a downstream record (old logs: accuracy)."""
+    if t == "squad_em":                                   # SQuAD is reported with both F1 and exact match
+        return rec.get("squad/test_em")
     return rec.get(f"{t}/test_score", rec.get(f"{t}/test_acc"))
 
 

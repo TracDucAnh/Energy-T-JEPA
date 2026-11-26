@@ -160,6 +160,86 @@ save_logs_and_info() {
   } > "$RESULTS_DIR/run_info.txt"
 }
 
+ES="loss.objective=energy loss.beta=1.0 loss.num_samples=4"
+
+# the arms of the scale study (also the building blocks of the other studies)
+scale_arm_overrides() {
+  case $1 in
+    energy_topk) echo "$ES model.target=data2vec model.target_top_k=8" ;;
+    energy_last) echo "$ES model.target=last_layer" ;;
+    mse_topk)    echo "loss.objective=mse model.target=data2vec model.target_top_k=8" ;;
+    mse_last)    echo "loss.objective=mse model.target=last_layer" ;;
+    naive_tjepa) echo "loss.objective=mse model.target=last_layer model.context=visible_only" ;;
+    d2v)         echo "model.predictor=linear loss.objective=smooth_l1 loss.smooth_l1_beta=4.0 \
+model.target=data2vec_ffn model.target_top_k=10 data.masking=bert data.mask_ratio=0.15 \
+ema.start=0.999 ema.end=0.9999 ema.ramp_frac=0.1" ;;
+    bert_mlm)    echo "model.family=bert_mlm data.masking=bert data.mask_ratio=0.15" ;;
+    spanbert)    echo "model.family=spanbert data.masking=spanbert data.mask_ratio=0.15" ;;
+    electra)     echo "model.family=electra data.masking=electra data.mask_ratio=0.15" ;;
+    bootbert)    echo "model.family=bootbert data.masking=bootbert data.mask_ratio=0.15 \
+ema.start=0.996 ema.end=1.0 ema.ramp_frac=1.0" ;;
+    vicreg)      echo "model.family=vicreg data.masking=two_views data.mask_ratio=0.15 \
+data.mask_ratio_max=0.20 data.max_span_length=5" ;;
+    barlow_twins) echo "model.family=barlow_twins data.masking=two_views data.mask_ratio=0.15 \
+data.mask_ratio_max=0.20 data.max_span_length=5" ;;
+    *) echo "unknown arm $1" >&2; return 1 ;;
+  esac
+}
+
+# import_arm <source run dir> <source arm> <arm here>: reuse a finished arm of another study (checkpoints, logs, centroid units, paired-test
+# predictions) only when it was trained with exactly the config this study would use for it
+# (model, loss, data, optimizer, EMA, seed; paths, logging and evaluation settings aside);
+# otherwise the arm is trained here
+import_arm() {
+  local srcdir=$1; shift
+  local src=$srcdir/$1 dst=$CKPT_DIR/$2 f
+  arm_done "$2" && return 0
+  if [ ! -f "$src/logs/downstream.jsonl" ] || ! grep -q "\"epoch\": $EPOCHS[,}]" "$src/logs/downstream.jsonl"; then
+    log "[$2] no finished $src: it will be trained here"
+    return 0
+  fi
+  # shellcheck disable=SC2046  # word splitting of the override lists is intended
+  if ! $PYTHON - "$src/config.yaml" $COMMON $(arm_overrides "$2") $EXTRA <<'EOF'
+import sys, yaml
+from pretrain import load_config
+src = yaml.safe_load(open(sys.argv[1]))
+want = load_config("configs/default.yaml", "ema", sys.argv[2:])
+IGNORE = {"data.data_dir", "data.num_workers", "optim.grad_accum"}   # paths and memory-only settings
+
+def flat(d, pre=""):
+    for k, v in d.items():
+        if isinstance(v, dict):
+            yield from flat(v, f"{pre}{k}.")
+        else:
+            yield f"{pre}{k}", v
+
+w, s = dict(flat(want)), dict(flat(src))
+keys = [k for k in w if k in s and k.split(".")[0] in ("model", "loss", "data", "optim", "ema", "seed")
+        and k not in IGNORE]
+bad = {k: (s[k], w[k]) for k in keys if s[k] != w[k]}
+if src["data"]["data_dir"].rstrip("/").split("/")[-1] != want["data"]["data_dir"].rstrip("/").split("/")[-1]:
+    bad["data.data_dir"] = (src["data"]["data_dir"], want["data"]["data_dir"])
+if bad:
+    print("  config differs (found, wanted):", bad)
+    sys.exit(1)
+EOF
+  then
+    log "[$2] $src was trained with another config: it will be trained here"
+    return 0
+  fi
+  mkdir -p "$dst/logs"
+  for f in "$src"/logs/*.jsonl "$src"/config.yaml "$src"/train.log "$src"/backbone_ep*.pt "$src"/centroid_ep*.pt; do
+    [ -f "$f" ] || continue
+    case $f in */logs/*) ln -f "$f" "$dst/logs/" 2>/dev/null || cp -p "$f" "$dst/logs/" ;;
+                      *) ln -f "$f" "$dst/" 2>/dev/null || cp -p "$f" "$dst/" ;; esac
+  done
+  for f in "$srcdir"/units_ep*_"$1".pt; do   # paired-test predictions (5 head seeds), if computed
+    [ -f "$f" ] && { ln -f "$f" "$CKPT_DIR/$(basename "${f%_"$1".pt}")_$2.pt" 2>/dev/null || cp -p "$f" "$CKPT_DIR/$(basename "${f%_"$1".pt}")_$2.pt"; }
+  done
+  echo "imported from $src on $(date '+%F %T')" > "$dst/IMPORTED"
+  log "[$2] imported from $src"
+}
+
 before_training() { :; }   # hook, redefined by a study after sourcing this file if needed
 
 run_study() {
