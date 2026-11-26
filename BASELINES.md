@@ -48,6 +48,22 @@ Code nằm ở `baselines.py` (BERT, SpanBERT, BootBERT, VICReg, Barlow Twins), 
   - Vì `[CLS]` và `[SEP]` luôn đứng ngoài span, mọi span đều có hai biên nằm trong câu (biên có thể chính là `[CLS]` hoặc `[SEP]`). Bản gốc bỏ SBO cho span chạm mép chuỗi.
   - Token thay ngẫu nhiên được lấy đều trong từ vựng (id ≥ 999).
 
+### ELECTRA (`electra`)
+
+- **Paper:** Clark, Luong, Le & Manning, *ELECTRA: Pre-training Text Encoders as Discriminators Rather Than Generators*, ICLR 2020.
+- **Repo:** google-research/electra, đã đọc `configure_pretraining.py`, `run_pretraining.py` (`get_generator_config`, `_get_masked_lm_output`, `_get_fake_data`, `_get_discriminator_output`) và `pretrain/pretrain_helpers.py` (`mask`, `sample_from_softmax`).
+- **Gốc** (giữ nguyên ở đây, cấu hình ELECTRA-Base):
+  - **Che:** max(1, round(0.15 · n)) vị trí (n tính cả `[CLS]`/`[SEP]`, tối đa `max_predictions_per_seq` = 19 với 128 token), lấy đều có hoàn lại trong các token thật; 85% thành `[MASK]`, 15% giữ nguyên, không có token ngẫu nhiên.
+  - **Generator:** BERT với hidden = round(768 × 1/3) = 256, cùng số lớp (12), FFN 4 × hidden, hidden/64 = 4 head; dùng chung embedding token, vị trí, type (cả LayerNorm) với discriminator qua phép chiếu 768 → 256; head MLM dense → GELU → LN → embedding dùng chung.
+  - **Tạo input giả:** các vị trí bị che được thay bằng mẫu lấy từ generator (nhiệt độ 1, không truyền gradient). Mẫu trùng token gốc được tính là "original".
+  - **Discriminator:** BERT-base; head dense → GELU → dense → 1 logit; sigmoid cross-entropy trên mọi token thật.
+  - **Loss** = 1 × MLM + 50 × BCE (`gen_weight`, `disc_weight`).
+  - **Đánh giá:** dùng discriminator.
+- **Cài đặt:** `ELECTRA` trong `baselines.py` (generator là `ElectraForMaskedLM` của HuggingFace, discriminator là `BertModel` chung), `masking="electra"` trong `data.py`. Encoder discriminator của ELECTRA trùng khít `BertModel` (cùng tham số, cùng đầu ra), nên đúng là backbone BERT-base chung.
+- **Khác gốc:**
+  - Bản gốc ELECTRA-Base: chuỗi 512 token, batch 256, 766k bước, Adam (β₂ = 0.999, ε = 1e-6), lr 2e-4, warmup 10k, giảm tuyến tính. Ở đây: câu ≤ 128 token và optimizer chung của study (AdamW β₂ = 0.98, lr 2e-4 — **cùng lr đỉnh** với bản gốc —, warmup 3.500, cosine), batch hiệu dụng 1024, số bước do số câu và số epoch quyết định.
+  - Lấy mẫu vị trí và mẫu thay thế bằng `torch` thay cho TensorFlow (Gumbel-argmax và lấy mẫu categorical là cùng một phân phối).
+
 ## 3. Latent prediction
 
 ### data2vec (`d2v`)

@@ -93,6 +93,12 @@ class SpanMaskCollator:
     Geo(1/3) mod 10 at uniform offsets until the count is reached (128 tries). The masked
     tokens are hidden from the encoder by the model, so their ids do not matter.
 
+    masking="electra" (ELECTRA, Clark et al. 2020; google-research/electra pretrain_helpers.mask):
+    max(1, round(mask_ratio · n)) positions, n counting [CLS]/[SEP], at most 19 (= max_predictions_per_seq
+    for 128 tokens), drawn uniformly with replacement among the real tokens; 85% → [MASK], 15%
+    unchanged (no random tokens). The generator predicts them; its samples replace them for the
+    discriminator.
+
     masking="two_views" (VICReg / Barlow Twins on text): two independent "span" maskings of
     the same sentence, each covering a ratio ~ U[mask_ratio, mask_ratio_max].
 
@@ -101,7 +107,8 @@ class SpanMaskCollator:
     never produce identical masks. Pass `seed` for fixed masks (validation).
     """
 
-    MASKINGS = ("span", "bert", "spanbert", "bootbert", "two_views")
+    MASKINGS = ("span", "bert", "spanbert", "bootbert", "electra", "two_views")
+    ELECTRA_MAX_PREDICTIONS = 19                                      # int((0.15 + 0.005) · 128)
     SPANBERT_LENS = np.arange(1, 11)                                  # span length in words
     SPANBERT_P = 0.2 * 0.8 ** (SPANBERT_LENS - 1) / (0.2 * 0.8 ** (SPANBERT_LENS - 1)).sum()
     SBO_MAX_TARGETS = 15                                              # --max-pair-targets
@@ -200,6 +207,14 @@ class SpanMaskCollator:
             counter -= 1
         return mask
 
+    def _electra_mask(self, n: int, rng: np.random.Generator) -> np.ndarray:
+        mask = np.zeros(n, dtype=bool)
+        if n - 2 < 1:
+            return mask
+        num = max(1, min(self.ELECTRA_MAX_PREDICTIONS, int(round(self.mask_ratio * n))))
+        mask[1 + rng.integers(0, n - 2, num)] = True        # with replacement, as tf.random.categorical
+        return mask
+
     def __call__(self, seqs: list[torch.Tensor]) -> dict[str, torch.Tensor]:
         rng = self._get_rng()
         B = len(seqs)
@@ -217,6 +232,8 @@ class SpanMaskCollator:
                 m = self._spanbert_mask(s.numpy(), rng)
             elif self.masking == "bootbert":
                 m = self._bootbert_mask(n, rng)
+            elif self.masking == "electra":
+                m = self._electra_mask(n, rng)
             elif self.masking == "two_views":
                 m = self._sample_mask(n, rng, rng.uniform(self.mask_ratio, self.mask_ratio_max))
                 span_mask2[i, :n] = torch.from_numpy(
@@ -233,6 +250,9 @@ class SpanMaskCollator:
             out["masked_input_ids"] = torch.where(span_mask & (u >= 0.9), input_ids, masked)
         elif self.masking == "spanbert":
             out.update(self._spanbert_targets(input_ids, span_mask, rng))
+        elif self.masking == "electra":       # 85% [MASK], 15% the original token
+            keep = torch.from_numpy(rng.random((B, L)) >= 0.85)
+            out["masked_input_ids"] = torch.where(span_mask & keep, input_ids, masked)
         elif self.masking == "two_views":
             out.update(view2_input_ids=input_ids.masked_fill(span_mask2, self.mask_token_id), span_mask2=span_mask2)
         return out

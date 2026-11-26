@@ -11,6 +11,7 @@ data:
                             # bert: single tokens, 80% [MASK] / 10% random / 10% kept (data2vec / BERT)
                             # spanbert: whole-word spans, Geo(0.2) words ≤ 10, 80/10/10 per span (SpanBERT)
                             # bootbert: spans of Geo(1/3) mod 10 tokens, Binomial(n, mask_ratio) (BootBERT)
+                            # electra: round(mask_ratio · n) tokens, 85% [MASK] / 15% kept (ELECTRA)
                             # two_views: two independent `span` maskings (VICReg / Barlow Twins)
   mask_ratio: 0.25          # fraction of real tokens masked
   max_span_length: 5        # span length ~ U[1, 5]
@@ -18,7 +19,7 @@ data:
   num_workers: 8
 
 model:
-  family: tjepa              # tjepa (Energy T-JEPA, T-JEPA MSE, data2vec) | bert_mlm | spanbert | bootbert
+  family: tjepa              # tjepa (Energy T-JEPA, T-JEPA MSE, data2vec) | bert_mlm | spanbert | electra | bootbert
                              # | vicreg | barlow_twins (settings: `baselines` below, BASELINES.md)
   max_length: 128           # BERT position embeddings (C4 sentences: p99 ≈ 70 tokens; ~0.01% are
                             # truncated). The reference code and the paper use 256.
@@ -57,6 +58,11 @@ baselines:                  # per-family settings of the non-T-JEPA models, from
     sbo_weight: 1.0         #   --pair-positional-embedding-size 200
     max_pair_targets: 15
     pair_pos_dim: 200
+  electra:                  # google-research/electra (ELECTRA-Base): generator 1/3 of the hidden size,
+    generator_hidden_frac: 0.3333333   # same depth; loss = 1 · MLM + 50 · replaced-token BCE
+    gen_weight: 1.0
+    disc_weight: 50.0
+    temperature: 1.0
   bootbert:                 # ltgoslo/boot-bert: mlm_weight 0.1, 4-layer decoder
     mlm_weight: 0.1
     decoder_layers: 4

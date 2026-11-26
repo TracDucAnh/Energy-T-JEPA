@@ -10,6 +10,9 @@
 #     MLM
 #       bert_mlm      BERT masked language modelling (15% tokens, 80/10/10)
 #       spanbert      SpanBERT: whole-word geometric spans + span boundary objective, no NSP
+#     replaced token detection
+#       electra       ELECTRA: 1/3-width generator fills 15% masked tokens, the discriminator (backbone)
+#                     detects replaced tokens; loss = MLM + 50 · BCE
 #     latent prediction
 #       d2v           data2vec (linear head, Smooth L1, top-10 FFN targets, BERT masking, EMA 0.999→0.9999)
 #       bootbert      BootBERT: masked autoencoder, EMA teacher's last layer (Smooth L1) + 0.1·MLM
@@ -54,32 +57,11 @@ cd "$(dirname "$0")"
 STUDY=scale
 # longest arms first (energy score: K = 4 predictor passes; BootBERT: teacher + decoder; VICReg / Barlow
 # Twins: two encoder passes)
-DEFAULT_ARMS="energy_topk energy_last bootbert vicreg barlow_twins spanbert mse_topk mse_last naive_tjepa d2v bert_mlm"
+DEFAULT_ARMS="energy_topk energy_last bootbert vicreg barlow_twins electra spanbert mse_topk mse_last naive_tjepa d2v \
+bert_mlm"
 source study_lib.sh   # budget (NUM_TRAIN_SENTENCES, EPOCHS, BATCH_SIZE…), folders, work queue, run_study
 
-ES="loss.objective=energy loss.beta=1.0 loss.num_samples=4"
-
-arm_overrides() {
-  case $1 in
-    energy_topk) echo "$ES model.target=data2vec model.target_top_k=8" ;;
-    energy_last) echo "$ES model.target=last_layer" ;;
-    mse_topk)    echo "loss.objective=mse model.target=data2vec model.target_top_k=8" ;;
-    mse_last)    echo "loss.objective=mse model.target=last_layer" ;;
-    naive_tjepa) echo "loss.objective=mse model.target=last_layer model.context=visible_only" ;;
-    d2v)         echo "model.predictor=linear loss.objective=smooth_l1 loss.smooth_l1_beta=4.0 \
-model.target=data2vec_ffn model.target_top_k=10 data.masking=bert data.mask_ratio=0.15 \
-ema.start=0.999 ema.end=0.9999 ema.ramp_frac=0.1" ;;
-    bert_mlm)    echo "model.family=bert_mlm data.masking=bert data.mask_ratio=0.15" ;;
-    spanbert)    echo "model.family=spanbert data.masking=spanbert data.mask_ratio=0.15" ;;
-    bootbert)    echo "model.family=bootbert data.masking=bootbert data.mask_ratio=0.15 \
-ema.start=0.996 ema.end=1.0 ema.ramp_frac=1.0" ;;
-    vicreg)      echo "model.family=vicreg data.masking=two_views data.mask_ratio=0.15 \
-data.mask_ratio_max=0.20 data.max_span_length=5" ;;
-    barlow_twins) echo "model.family=barlow_twins data.masking=two_views data.mask_ratio=0.15 \
-data.mask_ratio_max=0.20 data.max_span_length=5" ;;
-    *) echo "unknown arm $1" >&2; return 1 ;;
-  esac
-}
+arm_overrides() { scale_arm_overrides "$1"; }   # the arm table lives in study_lib.sh
 
 # reads $CKPT_DIR, writes only to $RESULTS_DIR (paired-test predictions stay next to the checkpoints)
 analyze() {

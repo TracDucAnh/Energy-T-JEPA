@@ -1,6 +1,6 @@
 # pretrain.py
 # ─────────────────────────────────────────────────────────────────────────────
-# Stage 1: pretrain Energy T-JEPA (or a baseline: model.family = bert_mlm | spanbert | bootbert |
+# Stage 1: pretrain Energy T-JEPA (or a baseline: model.family = bert_mlm | spanbert | electra | bootbert |
 # vicreg | barlow_twins, settings in BASELINES.md), with
 # collapse and centroid-degeneracy diagnostics over time and a frozen-backbone downstream
 # evaluation (stage 2) every `eval.every_epochs`. optim.batch_size is the EFFECTIVE batch;
@@ -31,7 +31,7 @@ from transformers import BertTokenizerFast
 
 import numpy as np
 
-from baselines import BarlowTwins, BertMLM, BootBERT, SpanBERT, VICReg
+from baselines import ELECTRA, BarlowTwins, BertMLM, BootBERT, SpanBERT, VICReg
 from centroid import centroid_stats, load_probe
 from data import SentenceDataset, SpanMaskCollator, fixed_batches, make_loader
 from diagnostics import evaluate_val_loss, run_diagnostics
@@ -94,7 +94,7 @@ def build_optimizer(model, o: dict, device):
     return opt, decay + no_decay
 
 
-BASELINES = {"bert_mlm": BertMLM, "spanbert": SpanBERT, "bootbert": BootBERT, "vicreg": VICReg,
+BASELINES = {"bert_mlm": BertMLM, "spanbert": SpanBERT, "electra": ELECTRA, "bootbert": BootBERT, "vicreg": VICReg,
              "barlow_twins": BarlowTwins}
 
 
@@ -390,7 +390,7 @@ def main():
                 if not math.isfinite(rec["loss"]):
                     raise FloatingPointError(f"non-finite loss at step {step}: {rec}")
                 logger.write("train", rec)
-                extra = "".join(f"  {k} {rec[k]:.4f}" for k in ("energy_score", "disp_ratio", "mlm_acc", "sbo_acc",
+                extra = "".join(f"  {k} {rec[k]:.4f}" for k in ("energy_score", "disp_ratio", "mlm_acc", "sbo_acc", "disc_acc",
                                                                   "latent_loss", "inv_loss", "on_diag")
                                 if k in rec)
                 print(f"ep {epoch + 1:2d} step {step:7d}  loss {rec['loss']:.4f}{extra}  "

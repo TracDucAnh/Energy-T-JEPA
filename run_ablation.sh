@@ -74,64 +74,11 @@ arm_overrides() {
   echo "$out"
 }
 
-# import a finished scale-run arm as a reference arm (checkpoints, logs, centroid units, paired-test
-# predictions) only when it was trained with exactly the config this study would use for it
-# (model, loss, data, optimizer, EMA, seed; paths, logging and evaluation settings aside);
-# otherwise the arm is trained here
-import_arm() {
-  local src=$SOURCE_DIR/$1 dst=$CKPT_DIR/$2 f
-  arm_done "$2" && return 0
-  if [ ! -f "$src/logs/downstream.jsonl" ] || ! grep -q "\"epoch\": $EPOCHS[,}]" "$src/logs/downstream.jsonl"; then
-    log "[$2] no finished $src: it will be trained here"
-    return 0
-  fi
-  # shellcheck disable=SC2046  # word splitting of the override lists is intended
-  if ! $PYTHON - "$src/config.yaml" $COMMON $(arm_overrides "$2") $EXTRA <<'EOF'
-import sys, yaml
-from pretrain import load_config
-src = yaml.safe_load(open(sys.argv[1]))
-want = load_config("configs/default.yaml", "ema", sys.argv[2:])
-IGNORE = {"data.data_dir", "data.num_workers", "optim.grad_accum"}   # paths and memory-only settings
-
-def flat(d, pre=""):
-    for k, v in d.items():
-        if isinstance(v, dict):
-            yield from flat(v, f"{pre}{k}.")
-        else:
-            yield f"{pre}{k}", v
-
-w, s = dict(flat(want)), dict(flat(src))
-keys = [k for k in w if k in s and k.split(".")[0] in ("model", "loss", "data", "optim", "ema", "seed")
-        and k not in IGNORE]
-bad = {k: (s[k], w[k]) for k in keys if s[k] != w[k]}
-if src["data"]["data_dir"].rstrip("/").split("/")[-1] != want["data"]["data_dir"].rstrip("/").split("/")[-1]:
-    bad["data.data_dir"] = (src["data"]["data_dir"], want["data"]["data_dir"])
-if bad:
-    print("  config differs (found, wanted):", bad)
-    sys.exit(1)
-EOF
-  then
-    log "[$2] $src was trained with another config: it will be trained here"
-    return 0
-  fi
-  mkdir -p "$dst/logs"
-  for f in "$src"/logs/*.jsonl "$src"/config.yaml "$src"/train.log "$src"/backbone_ep*.pt "$src"/centroid_ep*.pt; do
-    [ -f "$f" ] || continue
-    case $f in */logs/*) ln -f "$f" "$dst/logs/" 2>/dev/null || cp -p "$f" "$dst/logs/" ;;
-                      *) ln -f "$f" "$dst/" 2>/dev/null || cp -p "$f" "$dst/" ;; esac
-  done
-  for f in "$SOURCE_DIR"/units_ep*_"$1".pt; do   # paired-test predictions (5 head seeds), if computed
-    [ -f "$f" ] && { ln -f "$f" "$CKPT_DIR/$(basename "${f%_"$1".pt}")_$2.pt" 2>/dev/null || cp -p "$f" "$CKPT_DIR/$(basename "${f%_"$1".pt}")_$2.pt"; }
-  done
-  echo "imported from $src on $(date '+%F %T')" > "$dst/IMPORTED"
-  log "[$2] imported from $src"
-}
-
 before_training() {
   local arm
   for arm in "${ARMS[@]}"; do arm_overrides "$arm" > /dev/null; done   # fail fast on a bad arm name
-  import_arm mse_topk mse_topk
-  import_arm energy_topk "$REFERENCE"
+  import_arm "$SOURCE_DIR" mse_topk mse_topk
+  import_arm "$SOURCE_DIR" energy_topk "$REFERENCE"
 }
 
 # reads $CKPT_DIR, writes only to $RESULTS_DIR (paired-test predictions stay next to the checkpoints)

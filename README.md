@@ -50,15 +50,17 @@ plot_diagnostics.py    vẽ các đường diagnostics / downstream theo thời 
 analyze_run.py         3 hình phân tích cho 1 run: loss, downstream, biểu diễn
 compare_runs.py        so sánh các run khác nhau một setting (vd. K = 4 vs 8): 3 hình + bảng
 paired_test.py         kiểm định McNemar (cặp, cùng tập test) giữa 2 backbone, nhiều head seed
-baselines.py           baseline BERT, SpanBERT, BootBERT, VICReg, Barlow Twins trên cùng backbone BERT-base → BASELINES.md
+baselines.py           baseline BERT, SpanBERT, ELECTRA, BootBERT, VICReg, Barlow Twins trên cùng backbone BERT-base → BASELINES.md
 centroid.py            tập probe (oracle MLM) và các chỉ số centroid degeneracy
-study_lib.sh           phần chung của run_scale.sh và run_ablation.sh: budget, thư mục, hàng đợi GPU, dữ liệu
-run_scale.sh           thí nghiệm scale: 10 nhánh cùng budget (NUM_TRAIN_SENTENCES, 50 epoch, batch 1024) → SCALE.md
+study_lib.sh           phần chung của các study: budget, thư mục, hàng đợi GPU, dữ liệu, bảng nhánh, lấy lại nhánh đã xong
+run_scale.sh           thí nghiệm scale: 12 nhánh cùng budget (NUM_TRAIN_SENTENCES, 50 epoch, batch 1024) → SCALE.md
 analyze_scale.py       báo cáo: benchmark, kiểm định ghép cặp, lưới 2×2, cơ chế centroid (tiêu chí C1–C4), so với baseline
+run_full_metric.sh     mọi baseline + mọi biến thể T-JEPA (che 25% và 40%, K=16 β=1.5) cùng budget → FULL_METRIC.md
+analyze_full_metric.py báo cáo full-metric: bảng downstream, kiểm định ghép cặp theo họ, cơ chế, hình mức che
 run_ablation.sh        ablation Energy T-JEPA (K = 8, 16, 32, …) cùng budget, nhập lại MSE/Energy K=4 từ scale → ABLATION.md
 analyze_ablation.py    báo cáo ablation: bảng downstream, kiểm định ghép cặp với K=4, chọn setting, cơ chế, chi phí
 collect_downstream.py  bảng markdown kết quả downstream ở epoch cuối: token (POS, NER), GLUE, QA (SQuAD)
-plot_point_clouds.py   point cloud 2×5 (token + câu): random init, 6 baseline, T-JEPA MSE kiểu I-JEPA, T-JEPA MSE và Energy T-JEPA (ours)
+plot_point_clouds.py   point cloud 2×5 (token + câu): 7 baseline, Naive T-JEPA, T-JEPA MSE và Energy T-JEPA (ours)
 ```
 
 ## Chạy

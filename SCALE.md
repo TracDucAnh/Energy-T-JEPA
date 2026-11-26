@@ -8,6 +8,7 @@ Mục tiêu: chứng minh ở **mức cơ chế** rằng squared error (MSE) gâ
 |---|---|---|
 | MLM | `bert_mlm` | BERT, masked language modelling chuẩn (15% token, 80/10/10, không NSP) |
 | MLM | `spanbert` | SpanBERT: span trọn từ, độ dài Geo(0.2) ≤ 10 từ, 80/10/10 theo span, MLM + span boundary objective |
+| Replaced token detection | `electra` | ELECTRA (cấu hình Base): generator rộng 1/3 điền 15% token bị che, discriminator (backbone) phát hiện token bị thay; loss = MLM + 50·BCE |
 | Latent prediction | `d2v` | data2vec theo paper: linear head, Smooth L1 (β = 4), target là output FFN của top-10 block, masking kiểu BERT, EMA 0.999 → 0.9999 |
 | Latent prediction | `bootbert` | BootBERT trên encoder BERT: encoder không thấy token bị che, decoder 4 lớp hồi quy lớp cuối của teacher EMA (Smooth L1) + 0.1·MLM |
 | Joint embedding | `vicreg` | VICReg: hai view span-mask độc lập (15–20%), mean-pool, expander 8192-8192-8192, hệ số 25/25/1 |
@@ -108,14 +109,14 @@ Thứ tự công việc của script:
 ## 6. Tài nguyên ước tính
 
 - **Bộ nhớ:** `GRAD_ACCUM=auto` tự chia batch 1024 cho vừa GPU, nên không cần chỉnh tay.
-- **Đĩa:** khoảng 45 GB cho 10 nhánh (mỗi nhánh có 5 backbone khoảng 0,4 GB và `last.pt` khoảng 1,8 GB).
-- **Thời gian:** đo ở lần chạy 1M trước (chỉ phần train, 50 epoch): Energy 2,9 giờ, T-JEPA MSE 2,2 giờ, data2vec 2,0 giờ, BERT 1,6 giờ. Các nhánh mới **chưa đo**, ước lượng: SpanBERT khoảng 1,7 giờ; BootBERT khoảng 2,5 giờ (thêm teacher và decoder); VICReg và Barlow Twins khoảng 3 giờ (hai lượt encoder cùng projector 8192 chiều). Mỗi nhánh cộng thêm phần đánh giá benchmark 6 lần.
+- **Đĩa:** khoảng 55 GB cho 12 nhánh (mỗi nhánh có 5 backbone khoảng 0,4 GB và `last.pt` khoảng 1,8 GB).
+- **Thời gian:** đo ở lần chạy 1M trước (chỉ phần train, 50 epoch): Energy 2,9 giờ, T-JEPA MSE 2,2 giờ, data2vec 2,0 giờ, BERT 1,6 giờ. Các nhánh mới **chưa đo**, ước lượng: SpanBERT khoảng 1,7 giờ; ELECTRA khoảng 2 giờ (thêm generator 1/3 độ rộng); Naive T-JEPA khoảng 2,2 giờ; BootBERT khoảng 2,5 giờ (thêm teacher và decoder); VICReg và Barlow Twins khoảng 3 giờ (hai lượt encoder cùng projector 8192 chiều). Mỗi nhánh cộng thêm phần đánh giá benchmark 6 lần.
 
-| Cấu hình (10 nhánh) | Thời gian ước tính (chỉ train) |
+| Cấu hình (12 nhánh) | Thời gian ước tính (chỉ train) |
 |---|---|
-| 1 GPU | khoảng 24 giờ |
-| 4 GPU | khoảng 7 giờ |
-| từ 10 GPU trở lên | khoảng 3 giờ (bằng nhánh dài nhất) |
+| 1 GPU | khoảng 28 giờ |
+| 4 GPU | khoảng 8 giờ |
+| từ 12 GPU trở lên | khoảng 3 giờ (bằng nhánh dài nhất) |
 
 ## 7. Output
 
@@ -123,15 +124,15 @@ Hai thư mục tách riêng (đổi bằng `CKPT_DIR=…` và `RESULTS_DIR=…`)
 
 ```
 runs/scale_1M/                      CHECKPOINT (CKPT_DIR, nặng, gitignore)
-├── <arm>/                          bert_mlm, spanbert, d2v, bootbert, vicreg, barlow_twins, energy_topk, mse_topk,
-│                                   mse_last, energy_last
+├── <arm>/                          bert_mlm, spanbert, electra, d2v, bootbert, vicreg, barlow_twins, naive_tjepa,
+│                                   energy_topk, mse_topk, mse_last, energy_last
 │   ├── config.yaml, train.log, last.pt, backbone_ep010…050.pt
 │   ├── centroid_ep000.pt, centroid_ep010…050.pt     chỉ số centroid cho từng probe
 │   └── logs/{train,val,diag,downstream}.jsonl       diag.jsonl có thêm các khoá cd/*
 └── units_ep050_<arm>.pt            kết quả benchmark từng đơn vị (5 head seed) cho kiểm định ghép cặp
 
 results/scale_1M/                   KẾT QUẢ (RESULTS_DIR, nhẹ, gitignore)
-├── fig_points_{tokens,sentences}.png  point cloud 2×5 (random init + 6 baseline + I-JEPA-style + 2 ours)
+├── fig_points_{tokens,sentences}.png  point cloud 2×5 (7 baseline + Naive T-JEPA + 2 ours)
 ├── downstream_tables.md            3 bảng downstream ở epoch cuối (token · GLUE · QA)
 ├── report.md                       kiểm định ghép cặp, lưới 2×2, cơ chế centroid C1–C4, so với baseline
 ├── fig_grid_{training,downstream,interaction}.png

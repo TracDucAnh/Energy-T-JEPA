@@ -49,6 +49,7 @@ ARMS = {
 BASELINES = {
     "bert_mlm":     ("BERT (MLM)",    "mlm",    "mlm"),
     "spanbert":     ("SpanBERT",      "mlm",    "span_mlm"),
+    "electra":      ("ELECTRA",       "mlm",    "rtd"),
     "d2v":          ("data2vec",      "latent", "data2vec_ffn"),
     "bootbert":     ("BootBERT",      "latent", "boot"),
     "vicreg":       ("VICReg",        "joint",  "vicreg"),
@@ -64,24 +65,25 @@ COMPARISONS = {
         "Energy T-JEPA vs the baselines",
         "Every baseline uses the same BERT-base backbone, sentences, epochs, effective batch, optimizer and "
         "schedule (settings: BASELINES.md). MLM: BERT (15% tokens, 80/10/10), SpanBERT (whole-word geometric "
-        "spans + span boundary objective). Latent prediction: data2vec (linear head, Smooth L1, top-10 FFN "
+        "spans + span boundary objective), ELECTRA (replaced token detection, 1/3-width generator). Latent prediction: data2vec (linear head, Smooth L1, top-10 FFN "
         "targets), BootBERT (masked autoencoder regressing an EMA teacher's last layer + 0.1·MLM). Joint "
         "embedding: VICReg and Barlow Twins on two independently span-masked views. Naive T-JEPA (I-JEPA-style): "
         "the context encoder never sees the target span, a mask token + position queries the predictor, "
         "last-layer LN targets, squared error. Δ = Energy T-JEPA − baseline.",
-        ["energy_topk", "bert_mlm", "spanbert", "d2v", "bootbert", "vicreg", "barlow_twins", "naive_tjepa"],
-        [(b, "energy_topk") for b in ("bert_mlm", "spanbert", "d2v", "bootbert", "vicreg", "barlow_twins", "naive_tjepa")],
+        ["energy_topk", "bert_mlm", "spanbert", "electra", "d2v", "bootbert", "vicreg", "barlow_twins", "naive_tjepa"],
+        [(b, "energy_topk") for b in ("bert_mlm", "spanbert", "electra", "d2v", "bootbert", "vicreg", "barlow_twins",
+                                      "naive_tjepa")],
         "baseline"),
 }
 
 # color = objective (the comparison the paper is about); line style + marker = target
 OBJ_COLOR = {"energy": C1, "mse": C2, "latent": C3, "mlm": C4, "joint": MUTED}
 TARGET_LS = {"data2vec": "-", "last_layer": "--", "data2vec_ffn": "-", "boot": "--", "mlm": "-", "span_mlm": "--",
-             "vicreg": "-", "barlow": "--", "naive": ":"}
+             "vicreg": "-", "barlow": "--", "naive": ":", "rtd": "-."}
 TARGET_MARKER = {"data2vec": "o", "last_layer": "s", "data2vec_ffn": "D", "boot": "^", "mlm": "P", "span_mlm": "v",
-                 "vicreg": "X", "barlow": "*", "naive": "x"}
+                 "vicreg": "X", "barlow": "*", "naive": "x", "rtd": "h"}
 TARGET_NAME = {"data2vec": "top-8", "last_layer": "last layer", "data2vec_ffn": "top-10 FFN", "boot": "last layer",
-               "mlm": "—", "span_mlm": "—", "vicreg": "—", "barlow": "—", "naive": "last layer"}
+               "mlm": "—", "span_mlm": "—", "vicreg": "—", "barlow": "—", "naive": "last layer", "rtd": "—"}
 
 # contrasts: (title, A = reference, B); Δ = score(B) − score(A)
 CONTRASTS = [

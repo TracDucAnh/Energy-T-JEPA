@@ -5,6 +5,10 @@
 #     • BertMLM     : BERT (Devlin et al., 2019) — 15% single tokens, 80/10/10, tied LM head.
 #     • SpanBERT    : SpanBERT (Joshi et al., 2020) — whole-word geometric spans, MLM + span
 #                     boundary objective (SBO), no NSP (facebookresearch/SpanBERT).
+#   replaced token detection
+#     • ELECTRA     : ELECTRA (Clark et al., 2020) — a 1/3-width generator (MLM) fills the masked
+#                     positions with samples, the discriminator (the backbone) detects replaced
+#                     tokens; loss = MLM + 50 · BCE, shared embeddings (google-research/electra).
 #   latent prediction
 #     • BootBERT    : BootBERT (Samuel, 2023) — masked autoencoder: the student encoder never
 #                     sees masked tokens, a 4-layer decoder predicts the layer-normed last-layer
@@ -27,7 +31,7 @@ import copy
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from transformers import BertForMaskedLM, BertModel
+from transformers import BertForMaskedLM, BertModel, ElectraConfig, ElectraForMaskedLM
 
 from tjepa import build_bert_base_config, build_encoder
 
@@ -95,6 +99,67 @@ class SpanBERT(nn.Module):
         return dict(loss=mlm_loss + self.sbo_weight * sbo_loss, mlm_loss=mlm_loss.detach(), sbo_loss=sbo_loss.detach(),
                     mlm_acc=(logits.argmax(-1) == labels).float().mean().detach(),
                     sbo_acc=(sbo_logits.argmax(-1) == sbo_labels).float().mean().detach())
+
+
+# ── replaced token detection: ELECTRA ─────────────────────────────────────────
+
+class ELECTRA(nn.Module):
+    """run_pretraining.py: the generator is a BERT with hidden size round(H · 1/3) (ELECTRA-Base),
+    the same depth, FFN 4× its width and width/64 heads, sharing the token, position and type
+    embeddings (and their LayerNorm) with the discriminator through a projection E → hidden; its MLM
+    head is dense → GELU → LN → tied embeddings. The masked positions are refilled with samples
+    from the generator (temperature 1, no gradient); the discriminator — a standard BERT encoder,
+    the backbone evaluated downstream — predicts for every real token whether it was replaced
+    (dense → GELU → dense → 1 logit, sigmoid cross-entropy; a sample equal to the original counts as
+    original). Loss = gen_weight · MLM + disc_weight · BCE."""
+    use_ema = False
+
+    def __init__(self, max_length=128, generator_hidden_frac=1 / 3, gen_weight=1.0, disc_weight=50.0,
+                 temperature=1.0):
+        super().__init__()
+        cfg = build_bert_base_config(max_length)
+        H = cfg.hidden_size
+        self.discriminator = BertModel(cfg, add_pooling_layer=False)
+        g = int(round(H * generator_hidden_frac))
+        gcfg = ElectraConfig(vocab_size=cfg.vocab_size, embedding_size=H, hidden_size=g,
+                             num_hidden_layers=cfg.num_hidden_layers, num_attention_heads=max(1, g // 64),
+                             intermediate_size=4 * g, hidden_act=cfg.hidden_act,
+                             hidden_dropout_prob=cfg.hidden_dropout_prob,
+                             attention_probs_dropout_prob=cfg.attention_probs_dropout_prob,
+                             max_position_embeddings=cfg.max_position_embeddings, type_vocab_size=cfg.type_vocab_size,
+                             initializer_range=cfg.initializer_range, layer_norm_eps=cfg.layer_norm_eps)
+        self.generator = ElectraForMaskedLM(gcfg)
+        ge, de = self.generator.electra.embeddings, self.discriminator.embeddings
+        for name in ("word_embeddings", "position_embeddings", "token_type_embeddings", "LayerNorm"):
+            setattr(ge, name, getattr(de, name))                  # shared embeddings
+        self.generator.generator_lm_head.weight = de.word_embeddings.weight
+        self.disc_head = nn.Sequential(nn.Linear(H, H), nn.GELU(), nn.Linear(H, 1))
+        self.disc_head.apply(self.discriminator._init_weights)
+        self.gen_weight, self.disc_weight, self.temperature = gen_weight, disc_weight, temperature
+
+    def backbone(self, which: str = "target"):
+        return self.discriminator
+
+    def forward(self, batch: dict) -> dict:
+        ids, attn, sel = batch["input_ids"], batch["attention_mask"], batch["span_mask"]
+        hg = self.generator.electra(input_ids=batch["masked_input_ids"], attention_mask=attn,
+                                    return_dict=True).last_hidden_state[sel]
+        gen_logits = self.generator.generator_lm_head(self.generator.generator_predictions(hg)).float()
+        labels = ids[sel]
+        gen_loss = F.cross_entropy(gen_logits, labels)
+        with torch.no_grad():
+            sampled = torch.distributions.Categorical(logits=gen_logits / self.temperature).sample()
+        corrupted = ids.clone()
+        corrupted[sel] = sampled
+        real = attn.bool()
+        is_fake = (corrupted != ids) & real
+        h = self.discriminator(input_ids=corrupted, attention_mask=attn, return_dict=True).last_hidden_state
+        disc_logits = self.disc_head(h).squeeze(-1).float()[real]
+        disc_loss = F.binary_cross_entropy_with_logits(disc_logits, is_fake[real].float())
+        return dict(loss=self.gen_weight * gen_loss + self.disc_weight * disc_loss, mlm_loss=gen_loss.detach(),
+                    disc_loss=disc_loss.detach(), mlm_acc=(gen_logits.argmax(-1) == labels).float().mean().detach(),
+                    disc_acc=((disc_logits > 0) == is_fake[real]).float().mean().detach(),
+                    replaced_frac=is_fake[real].float().mean().detach())
 
 
 # ── latent prediction: BootBERT ───────────────────────────────────────────────

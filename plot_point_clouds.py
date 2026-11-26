@@ -1,14 +1,14 @@
 # plot_point_clouds.py
 # ─────────────────────────────────────────────────────────────────────────────
 # Point clouds of the scale-study models on one 2 × 5 canvas per view:
-#   row 1  Random initialization · BERT · SpanBERT · data2vec · BootBERT
+#   row 1  BERT · SpanBERT · ELECTRA (discriminator) · data2vec · BootBERT
 #   row 2  VICReg · Barlow Twins · Naive T-JEPA (I-JEPA-style) · T-JEPA MSE (top-8, ours)
 #          · Energy T-JEPA (top-8, ours)
+# Each panel shows the backbone evaluated downstream (ELECTRA: the discriminator, BootBERT: the
+# student, the T-JEPA family and data2vec: the EMA target encoder).
 #   fig_points_tokens.png     token embeddings of pretraining val sentences, colored by lexical category
 #   fig_points_sentences.png  mean-pooled AG News test sentences (the downstream feature), colored by topic
-# Random initialization = an untrained BERT-base with the pretraining seed (the shared starting
-# point of every arm): the reference for "what training changed".
-# Embeddings are L2-normalized and projected with PCA, all 8 panels on the same axes, so a
+# Embeddings are L2-normalized and projected with PCA, all panels on the same axes, so a
 # collapsed model shows up as a dot and an anisotropic one as a thin streak (t-SNE/UMAP
 # would rescale every cloud). Each panel reports the PC1/PC2 variance share, the total
 # variance, the effective rank, the mean cosine and (sentences) the 10-NN topic accuracy.
@@ -36,11 +36,10 @@ from data import SentenceDataset
 from downstream import load_task
 from tjepa import build_encoder
 
-RANDOM = "random"
-PANELS = [  # (arm, title, subtitle), row-major on the 2 × 5 canvas; the random baseline is always first
-    (RANDOM, "Random init.", "untrained (reference)"),
+PANELS = [  # (arm, title, subtitle), row-major on the 2 × 5 canvas
     ("bert_mlm", "BERT", "MLM"),
     ("spanbert", "SpanBERT", "MLM + span boundary"),
+    ("electra", "ELECTRA", "replaced token detection"),
     ("d2v", "data2vec", "latent, top-10 FFN"),
     ("bootbert", "BootBERT", "latent, EMA last layer"),
     ("vicreg", "VICReg", "joint embedding"),
@@ -234,7 +233,7 @@ def main():
 
     run = Path(args.run_dir)
     ckpt = lambda name: run / name / f"backbone_ep{args.epoch:03d}.pt"
-    present = [a for a, _, _ in PANELS if a != RANDOM and ckpt(a).exists()]
+    present = [a for a, _, _ in PANELS if ckpt(a).exists()]
     if not present:
         raise SystemExit(f"no backbone_ep{args.epoch:03d}.pt under {run}")
     cfg = yaml.safe_load(open(run / present[0] / "config.yaml"))   # shared data / eval settings
@@ -249,10 +248,7 @@ def main():
 
     tok_panels, sent_panels = [], []
     for arm, name, sub in PANELS:
-        if arm == RANDOM:
-            torch.manual_seed(seed)                       # the arms' shared initialization
-            enc = build_encoder(cfg["model"]["max_length"]).eval().to(device)
-        elif ckpt(arm).exists():
+        if ckpt(arm).exists():
             enc = load_backbone(ckpt(arm), device)
         else:
             print(f"no {ckpt(arm)}: {name} panel left empty")
