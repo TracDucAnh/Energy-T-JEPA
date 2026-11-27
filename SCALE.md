@@ -32,8 +32,8 @@ Các biến nằm trong `study_lib.sh` (phần chung của `run_scale.sh` và `r
 
 | Biến | Mặc định | Ý nghĩa |
 |---|---|---|
-| `NUM_TRAIN_SENTENCES` | `30000000` | **số câu pretrain** (mặc định 30M, chung cho mọi study). Đổi biến này là mọi nhánh cùng dùng budget mới; thư mục được đặt theo cỡ corpus: 30M → `data/c4_sentences_30M`, `runs/scale_30M`, `results/scale_30M`; 1M → `…_1M` |
-| `EPOCHS` | `50` | số epoch pretrain |
+| `NUM_TRAIN_SENTENCES` | `10000000` | **số câu pretrain** (mặc định 10M, chung cho mọi study). Đổi biến này là mọi nhánh cùng dùng budget mới; thư mục được đặt theo cỡ corpus: 10M → `data/c4_sentences_10M`, `runs/scale_10M`, `results/scale_10M`; 1M → `…_1M` |
+| `EPOCHS` | `30` | số epoch pretrain (lần chạy 1M trước dùng 50: chạy lại nó bằng `NUM_TRAIN_SENTENCES=1000000 EPOCHS=50`) |
 | `BATCH_SIZE` | `1024` | batch **hiệu dụng** (mỗi bước optimizer) |
 | `GRAD_ACCUM` | `auto` | chọn tự động số micro-batch nhỏ nhất vừa bộ nhớ (thử 1, 2, 4… với batch xấu nhất là mọi câu dài bằng câu dài nhất của corpus, tối đa 128 token); hoặc đặt một số nguyên |
 | `EVAL_EVERY` | `10` | đánh giá benchmark mỗi 10 epoch (epoch 0, 10, …, 50) |
@@ -98,7 +98,7 @@ ARMS="energy_topk mse_topk" bash run_scale.sh         # chỉ một số nhánh
 Thứ tự công việc của script:
 1. Tạo corpus `NUM_TRAIN_SENTENCES` câu, cache benchmark và tập probe centroid, **mỗi thứ một lần**. Bước này cần internet để stream C4, tải dataset từ Hugging Face và tải oracle `bert-base-uncased`.
 2. Train các nhánh qua một hàng đợi chung: mỗi GPU một worker, GPU nào rảnh thì nhận nhánh kế tiếp.
-3. Khi **mọi** nhánh đã xong: `plot_point_clouds.py` (point cloud), `collect_downstream.py` (bảng downstream), `analyze_scale.py preds` (GPU) rồi `report`. Mọi thứ ghi vào `results/scale_<N>/` (mặc định `results/scale_30M/`).
+3. Khi **mọi** nhánh đã xong: `plot_point_clouds.py` (point cloud), `collect_downstream.py` (bảng downstream), `analyze_scale.py preds` (GPU) rồi `report`. Mọi thứ ghi vào `results/scale_<N>/` (mặc định `results/scale_10M/`).
 
 **Nhiều máy:**
 - **Cách A, các máy dùng chung ổ:** chạy cùng một lệnh trên mỗi máy, các nhánh tự chia nhau.
@@ -112,20 +112,20 @@ Thứ tự công việc của script:
 - **Đĩa:** khoảng 55 GB cho 12 nhánh (mỗi nhánh có 5 backbone khoảng 0,4 GB và `last.pt` khoảng 1,8 GB).
 - **Thời gian:** đo ở lần chạy 1M trước (chỉ phần train, 50 epoch): Energy 2,9 giờ, T-JEPA MSE 2,2 giờ, data2vec 2,0 giờ, BERT 1,6 giờ. Các nhánh mới **chưa đo**, ước lượng: SpanBERT khoảng 1,7 giờ; ELECTRA khoảng 2 giờ (thêm generator 1/3 độ rộng); Naive T-JEPA khoảng 2,2 giờ; BootBERT khoảng 2,5 giờ (thêm teacher và decoder); VICReg và Barlow Twins khoảng 3 giờ (hai lượt encoder cùng projector 8192 chiều). Mỗi nhánh cộng thêm phần đánh giá benchmark 6 lần.
 
-| Cấu hình (12 nhánh) | Ở 1M (chỉ train) | Ở 30M mặc định, 50 epoch (khoảng 30 lần) |
+| Cấu hình (12 nhánh) | Ở 1M × 50 epoch (chỉ train) | Ở 10M × 30 epoch mặc định (khoảng 6 lần) |
 |---|---|---|
-| 1 GPU | khoảng 28 giờ | khoảng 850 giờ |
-| 4 GPU | khoảng 8 giờ | khoảng 220 giờ (khoảng 9 ngày) |
-| từ 12 GPU trở lên | khoảng 3 giờ (bằng nhánh dài nhất) | khoảng 90 giờ |
+| 1 GPU | khoảng 28 giờ | khoảng 170 giờ |
+| 4 GPU | khoảng 8 giờ | khoảng 45 giờ |
+| từ 12 GPU trở lên | khoảng 3 giờ (bằng nhánh dài nhất) | khoảng 18 giờ |
 
-Ở 30M, tạo corpus mất khoảng 5 giờ CPU (một lần). Muốn giữ tổng số bước như 1M × 50 epoch thì đặt `EPOCHS=2`.
+Ở 10M, tạo corpus mất khoảng 1,7 giờ CPU (một lần). Benchmark chạy ở epoch 0, 10, 20, 30.
 
 ## 7. Output
 
 Hai thư mục tách riêng (đổi bằng `CKPT_DIR=…` và `RESULTS_DIR=…`):
 
 ```
-runs/scale_30M/                     CHECKPOINT (CKPT_DIR, nặng, gitignore)
+runs/scale_10M/                     CHECKPOINT (CKPT_DIR, nặng, gitignore)
 ├── <arm>/                          bert_mlm, spanbert, electra, d2v, bootbert, vicreg, barlow_twins, naive_tjepa,
 │                                   energy_topk, mse_topk, mse_last, energy_last
 │   ├── config.yaml, train.log, last.pt, backbone_ep010…050.pt
@@ -133,7 +133,7 @@ runs/scale_30M/                     CHECKPOINT (CKPT_DIR, nặng, gitignore)
 │   └── logs/{train,val,diag,downstream}.jsonl       diag.jsonl có thêm các khoá cd/*
 └── units_ep050_<arm>.pt            kết quả benchmark từng đơn vị (5 head seed) cho kiểm định ghép cặp
 
-results/scale_30M/                  KẾT QUẢ (RESULTS_DIR, nhẹ, gitignore)
+results/scale_10M/                  KẾT QUẢ (RESULTS_DIR, nhẹ, gitignore)
 ├── fig_points_{tokens,sentences}.{png,pdf}      point cloud 2×5 (7 baseline + Naive T-JEPA + 2 ours)
 ├── fig_points_{tokens,sentences}_2x2.{png,pdf}  2×2: data2vec → Naive T-JEPA → T-JEPA MSE top-8 → Energy T-JEPA top-8
 │                                   (cụm bị collapse: khoanh nét đứt + ô phóng to ghi hệ số zoom)

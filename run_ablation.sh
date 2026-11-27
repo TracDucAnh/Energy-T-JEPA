@@ -2,7 +2,7 @@
 # run_ablation.sh
 # ─────────────────────────────────────────────────────────────────────────────
 # Ablation of Energy T-JEPA (top-8 targets) on the budget of the scale study: the same
-# NUM_TRAIN_SENTENCES (1M) C4 sentences, 50 epochs, effective batch 1024, seed 0, benchmark
+# NUM_TRAIN_SENTENCES (default 10M) C4 sentences, EPOCHS (default 30), effective batch 1024, seed 0, benchmark
 # every 10 epochs. Goal: the strongest Energy T-JEPA setting on the downstream benchmark.
 #
 # Reference arms are NOT retrained: they are imported (hard links, else copies) from the

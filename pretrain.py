@@ -180,12 +180,13 @@ def _worst_case_batch(cfg, tokenizer, n, device):
     return {k: v.to(device) for k, v in collator(seqs).items()}
 
 
-def find_grad_accum(model, params, cfg, tokenizer, device, amp_dtype, headroom=0.85) -> int:
+def find_grad_accum(model, params, cfg, tokenizer, device, amp_dtype) -> int:
     """Smallest accumulation factor whose worst-case micro-batch (every sentence as long as the longest)
-    fits in `headroom` of the GPU memory; the effective batch stays optim.batch_size."""
+    fits in optim.memory_headroom of the GPU memory; the effective batch stays optim.batch_size. The rest
+    covers what the probe does not allocate: CUDA context, optimizer state, downstream evaluation."""
     if torch.device(device).type != "cuda":
         return 1
-    bs = cfg["optim"]["batch_size"]
+    bs, headroom = cfg["optim"]["batch_size"], cfg["optim"].get("memory_headroom", 0.85)
     total = torch.cuda.get_device_properties(device).total_memory
     for accum in (1, 2, 4, 8, 16, 32):
         if bs % accum:
@@ -197,15 +198,17 @@ def find_grad_accum(model, params, cfg, tokenizer, device, amp_dtype, headroom=0
             for _ in range(2):
                 forward_backward(model, batch, 1.0, amp_dtype, device)
             torch.cuda.synchronize()
-            fits = torch.cuda.max_memory_allocated() < headroom * total
+            peak = torch.cuda.max_memory_allocated()
+            fits = peak < headroom * total
         except torch.OutOfMemoryError:
-            fits = False
+            peak, fits = float("nan"), False
         finally:
             batch = None
             for p_ in params:
                 p_.grad = None
             torch.cuda.empty_cache()
-        print(f"  grad_accum={accum:2d}  micro-batch={bs // accum:5d}  "
+        print(f"  grad_accum={accum:2d}  micro-batch={bs // accum:5d}  peak {peak / 2**30:5.1f} GB of "
+              f"{headroom * total / 2**30:.1f} GB ({headroom:.0%} of {total / 2**30:.0f} GB)  "
               f"{'fits' if fits else 'does not fit'}", flush=True)
         if fits:
             return accum

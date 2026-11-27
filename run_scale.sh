@@ -5,7 +5,7 @@
 # NUM_TRAIN_SENTENCES C4 sentences, EPOCHS epochs, effective batch BATCH_SIZE (gradient
 # accumulation chosen automatically if a full batch does not fit), the same optimizer and
 # schedule (except BootBERT: its original LAMB recipe, BASELINES.md), seed 0, and the benchmark
-# (POS, NER, GLUE, SQuAD) every EVAL_EVERY epochs. Default corpus: 30M sentences (study_lib.sh).
+# (POS, NER, GLUE, SQuAD) every EVAL_EVERY epochs. Defaults: 10M sentences, 30 epochs (study_lib.sh).
 #
 #   baselines (settings, papers and repos: BASELINES.md)
 #     MLM

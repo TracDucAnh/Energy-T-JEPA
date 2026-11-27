@@ -1,6 +1,6 @@
 # Thí nghiệm full-metric (chạy trên máy GPU của bạn)
 
-Chạy **đầy đủ mọi baseline và mọi biến thể T-JEPA** trên cùng budget: `NUM_TRAIN_SENTENCES` câu C4 (**mặc định 30M**), 50 epoch, batch hiệu dụng 1024, seed 0, benchmark (POS, NER, GLUE, SQuAD F1/EM) mỗi 10 epoch. Họ JEPA được chạy thêm ở **mức che 40%**.
+Chạy **đầy đủ mọi baseline và mọi biến thể T-JEPA** trên cùng budget: `NUM_TRAIN_SENTENCES` câu C4 (**mặc định 10M**), `EPOCHS` epoch (**mặc định 30**), câu tối đa 128 token, batch hiệu dụng 1024, seed 0, benchmark (POS, NER, GLUE, SQuAD F1/EM) mỗi 10 epoch. Họ JEPA được chạy thêm ở **mức che 40%**.
 
 ## 1. Các nhánh (23)
 
@@ -32,7 +32,7 @@ Với optimizer chung (AdamW lr 2e-4), BootBERT sụp đổ trong epoch đầu v
 
 Vì vậy riêng BootBERT chạy **recipe gốc** của ltgoslo/boot-bert: LAMB lr 5e-3, warmup 1,6%, cosine xuống 5e-4, weight decay 0.02 → 0.2, clip 2.0. **Số câu, số epoch và batch hiệu dụng vẫn giữ chung** với mọi nhánh. Chi tiết trong `BASELINES.md`.
 
-**Nếu đã có thư mục `bootbert` cũ** (chạy bằng AdamW), script sẽ **bỏ qua** nhánh này và in lệnh cần chạy, vì `config.yaml` cũ khác recipe mới. Nên đổi tên thư mục cũ thay vì xoá, để giữ làm bằng chứng cho appendix:
+**Nếu đã có thư mục `bootbert` cũ** (chạy bằng AdamW, ví dụ trong run 1M), script sẽ **bỏ qua** nhánh này và in lệnh cần chạy, vì `config.yaml` cũ khác recipe mới. Nên đổi tên thư mục cũ thay vì xoá, để giữ làm bằng chứng cho appendix:
 
 ```bash
 mv runs/full_metric_1M/bootbert runs/full_metric_1M/bootbert_shared_adamw
@@ -44,10 +44,10 @@ Lớp kiểm tra này áp dụng cho mọi nhánh: thư mục nào được trai
 ## 2. Chạy
 
 ```bash
-bash run_full_metric.sh                     # GPU 0, 30M câu
+bash run_full_metric.sh                     # GPU 0, 10M câu, 30 epoch
 GPUS=0,1,2,3 bash run_full_metric.sh        # mỗi GPU một worker, hàng đợi chung
 nohup env GPUS=0,1,2,3 bash run_full_metric.sh > full_metric.log 2>&1 &
-NUM_TRAIN_SENTENCES=1000000 GPUS=0,1,2,3 bash run_full_metric.sh   # tiếp tục run 1M đã có (chỉ train nhánh mới)
+NUM_TRAIN_SENTENCES=1000000 EPOCHS=50 GPUS=0,1,2,3 bash run_full_metric.sh   # tiếp tục run 1M × 50 epoch đã có (chỉ train nhánh mới)
 ANALYZE_ONLY=1 bash run_full_metric.sh      # chỉ làm lại báo cáo
 ```
 
@@ -55,36 +55,40 @@ ANALYZE_ONLY=1 bash run_full_metric.sh      # chỉ làm lại báo cáo
 - **Cần thư mục checkpoint của run scale** (có file `.pt`), không phải thư mục kết quả.
 - Chạy lại cùng lệnh sẽ tiếp tục từ chỗ dừng. Các biến budget nằm trong `study_lib.sh`, dùng chung với `run_scale.sh` và `run_ablation.sh`.
 
+**Bộ nhớ GPU (dùng tối đa card 96 GB).** Batch hiệu dụng luôn là 1024 câu. Mỗi nhánh tự chọn số bước tích luỹ gradient nhỏ nhất (1, 2, 4…) mà micro-batch xấu nhất (mọi câu dài 128 token, chạy forward + backward thật) dùng không quá **92% bộ nhớ GPU** (`optim.memory_headroom`, khoảng 88 GB). 8 GB còn lại dành cho CUDA context, state của optimizer và đánh giá downstream. `study_lib.sh` bật `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` để giảm phân mảnh. Dòng `grad_accum=… peak … GB of … GB` trong `train.log` cho biết kết quả đo. Nếu gặp OOM, hạ ngưỡng bằng `EXTRA="optim.memory_headroom=0.88"`. Số bước tích luỹ không đổi kết quả, trừ VICReg và Barlow Twins: BatchNorm của chúng tính trên micro-batch.
+
 ## 3. Đổi số câu pretrain
 
-Số câu do biến `NUM_TRAIN_SENTENCES` quyết định, **mặc định `30000000` (30M)**. Biến này nằm trong `study_lib.sh`, dùng chung cho mọi study (scale, ablation, full-metric), và **mọi nhánh luôn dùng cùng một số câu**.
+Số câu do biến `NUM_TRAIN_SENTENCES` quyết định, **mặc định `10000000` (10M)**; số epoch do `EPOCHS`, **mặc định 30**. Biến này nằm trong `study_lib.sh`, dùng chung cho mọi study (scale, ablation, full-metric), và **mọi nhánh luôn dùng cùng một số câu**.
 
 ```bash
-NUM_TRAIN_SENTENCES=1000000 bash run_full_metric.sh    # 1M câu
-NUM_TRAIN_SENTENCES=10000000 bash run_full_metric.sh   # 10M câu
+NUM_TRAIN_SENTENCES=1000000 EPOCHS=50 bash run_full_metric.sh   # 1M câu × 50 epoch (lần chạy trước)
+NUM_TRAIN_SENTENCES=30000000 bash run_full_metric.sh            # 30M câu
 ```
 
 Mọi thư mục được đặt theo cỡ corpus, nên các cỡ khác nhau không ghi đè lên nhau:
 
-| | 30M (mặc định) | 1M | 10M |
+| | 10M (mặc định) | 1M | 30M |
 |---|---|---|---|
-| Corpus (tự tạo lần đầu, stream từ C4) | `data/c4_sentences_30M` | `data/c4_sentences_1M` | `data/c4_sentences_10M` |
-| Checkpoint | `runs/full_metric_30M` | `runs/full_metric_1M` | `runs/full_metric_10M` |
-| Kết quả | `results/full_metric_30M` | `results/full_metric_1M` | `results/full_metric_10M` |
-| Nguồn để lấy lại nhánh đã xong | `runs/scale_30M` | `runs/scale_1M` | `runs/scale_10M` |
+| Corpus (tự tạo lần đầu, stream từ C4) | `data/c4_sentences_10M` | `data/c4_sentences_1M` | `data/c4_sentences_30M` |
+| Checkpoint | `runs/full_metric_10M` | `runs/full_metric_1M` | `runs/full_metric_30M` |
+| Kết quả | `results/full_metric_10M` | `results/full_metric_1M` | `results/full_metric_30M` |
+| Nguồn để lấy lại nhánh đã xong | `runs/scale_10M` | `runs/scale_1M` | `runs/scale_30M` |
+
+**Dữ liệu:** mỗi mẫu train là **một câu C4** (6–64 từ), tokenize sẵn, tối đa **128 token**. Câu dài hơn bị cắt, khoảng 0,01% số câu vì p99 khoảng 70 token. Không ghép câu thành đoạn. Batch gom các câu có độ dài gần nhau và chỉ pad tới câu dài nhất trong batch.
 
 Cần biết:
-- **Chỉ lấy lại nhánh từ run scale cùng cỡ corpus.** Script so cả đường dẫn corpus. Ở 30M, nếu chưa chạy `run_scale.sh` thì cả 23 nhánh đều phải train.
-- **Chi phí tăng gần tuyến tính theo số câu,** vì số epoch giữ nguyên 50. 30M tốn khoảng **30 lần** 1M (mục 4). Muốn giữ tổng số bước như ở 1M thì giảm số epoch cùng tỷ lệ, ví dụ `EPOCHS=5` ở 10M, hoặc `EPOCHS=2` ở 30M (khoảng 1,2 lần số bước của 1M × 50 epoch).
-- **Warmup cố định 3.500 bước,** không đổi theo số câu, như nhau cho mọi nhánh (riêng BootBERT: 1,6% số bước theo recipe gốc).
-- **Tạo corpus chỉ cần CPU và làm một lần:** khoảng 10 phút cho 1M câu, nên khoảng **5 giờ cho 30M**. Bộ nhớ đỉnh khoảng 10 GB RAM (danh sách câu và bảng khử trùng lặp); file token khoảng 2 GB. Nhiều máy dùng chung ổ thì chỉ một máy tạo, các máy khác chờ.
+- **Chỉ lấy lại nhánh từ run scale cùng cỡ corpus.** Script so cả đường dẫn corpus và số epoch. Ở 10M, nếu chưa chạy `run_scale.sh` thì cả 23 nhánh đều phải train. Thư mục 1M cũ (50 epoch) không bao giờ bị dùng nhầm: chạy lại nó phải đặt `EPOCHS=50`.
+- **Chi phí tỷ lệ với số câu × số epoch.** 10M × 30 epoch tốn khoảng **6 lần** 1M × 50 epoch (mục 4).
+- **Warmup cố định 3.500 bước,** không đổi theo số câu, như nhau cho mọi nhánh (riêng BootBERT: 1,6% số bước theo recipe gốc). Ở 10M × 30 epoch (khoảng 293k bước) đó là khoảng 1,2% quá trình train; ở 1M × 50 epoch (khoảng 49k bước) là khoảng 7%.
+- **Tạo corpus chỉ cần CPU và làm một lần:** khoảng 10 phút cho 1M câu, nên khoảng **1,7 giờ cho 10M** (5 giờ cho 30M). Bộ nhớ đỉnh khoảng 3,5 GB RAM ở 10M; file token khoảng 0,6 GB. Nhiều máy dùng chung ổ thì chỉ một máy tạo, các máy khác chờ.
 - **Đánh giá downstream** (cache benchmark, tập probe centroid) dùng chung cho mọi cỡ corpus, không phụ thuộc số câu.
 
 ## 4. Chi phí (ước lượng)
 
-Ngoại suy từ thông lượng đo được ở lần chạy 1M (chỉ phần train, chưa tính đánh giá). Giờ GPU mỗi nhánh ở 1M:
+Ngoại suy từ thông lượng đo được ở lần chạy 1M × 50 epoch (chỉ phần train, chưa tính đánh giá). 10M × 30 epoch = **6 lần** số bước đó.
 
-| Nhánh | Giờ ở 1M |
+| Nhánh | Giờ ở 1M × 50 epoch |
 |---|---:|
 | `energy_topk_K16b15`, `energy_topk_K16b12` (mỗi mức che) | khoảng 6 |
 | `energy_topk_K8b12` (mỗi mức che) | khoảng 4 |
@@ -95,9 +99,10 @@ Ngoại suy từ thông lượng đo được ở lần chạy 1M (chỉ phần 
 | `electra`, `d2v` | khoảng 2 mỗi nhánh |
 | `spanbert`, `bert_mlm` | khoảng 1,7 mỗi nhánh |
 | **Tổng 23 nhánh ở 1M** | **khoảng 73 giờ GPU** (khoảng 18 giờ trên 4 GPU) |
-| **Tổng ở 30M, 50 epoch** | **khoảng 2.200 giờ GPU** (khoảng 23 ngày trên 4 GPU) |
+| **Tổng 23 nhánh ở 10M × 30 epoch (mặc định)** | **khoảng 440 giờ GPU** (khoảng 4,6 ngày trên 4 GPU) |
+| Tổng ở 30M × 30 epoch | khoảng 1.300 giờ GPU (khoảng 14 ngày trên 4 GPU) |
 
-Nếu đã có run 1M, chỉ cần thêm 5 nhánh (`bootbert` và 4 nhánh K16b12 / K8b12) với `NUM_TRAIN_SENTENCES=1000000`: khoảng 22 giờ GPU, khoảng 6 giờ trên 4 GPU (bị chặn bởi nhánh K = 16 dài nhất).
+Nếu đã có run 1M × 50 epoch, chỉ cần thêm 5 nhánh (`bootbert` và 4 nhánh K16b12 / K8b12) với `NUM_TRAIN_SENTENCES=1000000 EPOCHS=50`: khoảng 22 giờ GPU, khoảng 6 giờ trên 4 GPU (bị chặn bởi nhánh K = 16 dài nhất).
 
 ## 5. Output
 
@@ -105,7 +110,7 @@ Nếu đã có run 1M, chỉ cần thêm 5 nhánh (`bootbert` và 4 nhánh K16b1
 runs/full_metric_<N>/               CHECKPOINT (nặng, gitignore)
 ├── <arm>/                          config.yaml, train.log, backbone_ep*.pt, centroid_ep*.pt, logs/*.jsonl
 │                                   (nhánh lấy lại có file IMPORTED)
-└── units_ep050_<arm>.pt            dự đoán 5 head seed cho kiểm định ghép cặp
+└── units_ep<EPOCHS>_<arm>.pt       dự đoán 5 head seed cho kiểm định ghép cặp (vd. units_ep030_…)
 
 results/full_metric_<N>/            KẾT QUẢ
 ├── report.md                       báo cáo chính (mục 6)
@@ -121,6 +126,8 @@ results/full_metric_<N>/            KẾT QUẢ
 └── run_info.txt
 ```
 
+**Hình cho paper:** mọi hình dùng **Times New Roman**. Máy Linux thường không có font này: chép từ Mac (`/System/Library/Fonts/Supplemental/Times New Roman*.ttf`) vào thư mục `fonts/` của repo (gitignore) trước khi chạy. Nếu thiếu font, script in cảnh báo và dùng Liberation Serif. Point cloud xuất cả PNG (300 dpi) lẫn PDF. Panel nào có đám mây nhỏ hơn 10% đám mây lớn nhất cùng hình thì **tự động** có ô phóng to; điều này quyết định từ dữ liệu, không gán cứng cho model nào. Vẽ lại riêng point cloud: `python plot_point_clouds.py --run_dir runs/full_metric_<N> --epoch <EPOCHS> --out_dir results/full_metric_<N>`.
+
 ## 6. Đọc báo cáo (`report.md`)
 
 1. **Setup và chi phí:** nguồn của từng nhánh (lấy lại hay train), grad accumulation, thông lượng, giờ train.
@@ -132,4 +139,13 @@ results/full_metric_<N>/            KẾT QUẢ
    - **Mỗi cài đặt (K, β) khác so với K = 4, β = 1** ở mỗi mức che: (16, 1.5), (16, 1.2), (8, 1.2).
 4. **Cơ chế centroid** cho mọi nhánh có predictor, ở cả hai mức che: centroid gap, chuẩn đầu ra, số completion được phủ, độ trải, Δ độ trải.
 
-**Lưu ý:** một seed pretrain. Kiểm định ghép cặp chỉ tính độ bất định của tập test và head, chưa tính độ biến thiên giữa các seed.
+**Với mô hình collapse hoàn toàn** (ví dụ Naive T-JEPA, BootBERT với optimizer chung), output và target là hằng số, nên centroid gap bằng 0 một cách tầm thường. Tiêu chí C1 trong `default_masking/report.md` ghi *undefined* cho các mô hình này. Cột độ trải của chúng là tỷ lệ của hai số gần 0, nên không có ý nghĩa và không đưa vào paper.
+
+**Lưu ý:** một seed pretrain. Kiểm định ghép cặp chỉ tính độ bất định của tập test và head, chưa tính độ biến thiên giữa các seed. Thêm seed bằng `EXTRA="seed=1" CKPT_DIR=runs/full_metric_10M_s1 RESULTS_DIR=results/full_metric_10M_s1 ARMS="…"`.
+
+## 7. Kết quả đã có: 1M × 50 epoch (`runs/full_metric_1M`, 19 nhánh)
+
+- **T-JEPA top-8 (MSE và Energy) ngang BERT MLM** (GLUE avg 63.7 / 62.8 so với 63.6) và thắng có ý nghĩa ở POS, NER và SQuAD EM. Chúng thắng SpanBERT, data2vec, VICReg, Barlow Twins, Naive T-JEPA; thắng ELECTRA trừ CoLA.
+- **Cơ chế:** MSE top-8 có centroid gap +0.031 và ‖output‖/‖z*‖ = 0.77 (centroid nằm trong mặt cầu, đúng Corollary A.2). Energy cho gap −0.014, chuẩn 1.00, phủ 2,2–3,9 completion. Target spread hai bên như nhau (0.620 so với 0.623), nên downstream hoà; downstream đi theo target spread (Spearman 0.79 với GLUE avg).
+- **Energy có lợi khi target yếu:** lớp cuối + che 40%, Energy − MSE = +10.2 trung bình, thắng 11 / thua 0.
+- **Chưa có:** BootBERT recipe gốc, K16b12, K8b12. Với 1M cần `NUM_TRAIN_SENTENCES=1000000 EPOCHS=50`, và đổi tên thư mục `bootbert` cũ trước (mục 1).

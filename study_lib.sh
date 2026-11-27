@@ -7,8 +7,8 @@
 # ─────────────────────────────────────────────────────────────────────────────
 
 # ── pretraining budget: shared by EVERY arm ──
-NUM_TRAIN_SENTENCES=${NUM_TRAIN_SENTENCES:-30000000} # C4 sentences used for pretraining (default 30M)
-EPOCHS=${EPOCHS:-50}
+NUM_TRAIN_SENTENCES=${NUM_TRAIN_SENTENCES:-10000000} # C4 sentences used for pretraining (default 10M)
+EPOCHS=${EPOCHS:-30}
 BATCH_SIZE=${BATCH_SIZE:-1024}                         # effective batch; micro-batches via grad accumulation
 GRAD_ACCUM=${GRAD_ACCUM:-auto}                         # or a fixed integer
 EVAL_EVERY=${EVAL_EVERY:-10}                           # benchmark every N epochs (and at epoch 0)
@@ -36,6 +36,8 @@ PYTHON=${PYTHON:-python}
 # GPU. The data-loader workers are separate processes (data.num_workers) and are not affected.
 CPU_THREADS=${CPU_THREADS:-4}
 export OMP_NUM_THREADS=$CPU_THREADS MKL_NUM_THREADS=$CPU_THREADS OPENBLAS_NUM_THREADS=$CPU_THREADS
+# growable allocator segments: less fragmentation, so the memory the grad-accum probe measured stays usable
+export PYTORCH_CUDA_ALLOC_CONF=${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}
 HOST=$(hostname)
 
 read -ra ARMS <<< "${ARMS:-$DEFAULT_ARMS}"
@@ -214,7 +216,7 @@ import sys, yaml
 from pretrain import load_config
 src = yaml.safe_load(open(sys.argv[1]))
 want = load_config("configs/default.yaml", "ema", sys.argv[2:])
-IGNORE = {"data.data_dir", "data.num_workers", "optim.grad_accum"}   # paths and memory-only settings
+IGNORE = {"data.data_dir", "data.num_workers", "optim.grad_accum", "optim.memory_headroom"}   # paths, memory-only
 
 def flat(d, pre=""):
     for k, v in d.items():

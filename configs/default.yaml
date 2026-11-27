@@ -86,6 +86,7 @@ optim:
   epochs: 30
   batch_size: 512           # EFFECTIVE batch (optimizer step); check with --probe_memory
   grad_accum: 1             # micro-batches per step (batch_size / grad_accum each); "auto" = smallest that fits
+  memory_headroom: 0.92     # [grad_accum auto] share of GPU memory the worst-case micro-batch may use (96 GB → 88 GB)
   lr: 2.0e-4
   min_lr: 1.0e-6
   weight_decay: 0.01

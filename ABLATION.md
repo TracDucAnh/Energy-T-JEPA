@@ -1,6 +1,6 @@
 # Ablation Energy T-JEPA (chạy trên máy GPU của bạn)
 
-**Mục tiêu:** tìm setting Energy T-JEPA mạnh nhất trên downstream, với **cùng budget** như thí nghiệm scale (SCALE.md): `NUM_TRAIN_SENTENCES` câu C4 (mặc định 30M, chung cho mọi study; các đường dẫn `_1M` bên dưới là của lần chạy 1M, chạy lại cỡ đó bằng `NUM_TRAIN_SENTENCES=1000000`), 50 epoch, batch hiệu dụng 1024, seed 0, benchmark mỗi 10 epoch.
+**Mục tiêu:** tìm setting Energy T-JEPA mạnh nhất trên downstream, với **cùng budget** như thí nghiệm scale (SCALE.md): `NUM_TRAIN_SENTENCES` câu C4 (mặc định 10M, chung cho mọi study; các đường dẫn `_1M` bên dưới là của lần chạy 1M × 50 epoch, chạy lại cỡ đó bằng `NUM_TRAIN_SENTENCES=1000000 EPOCHS=50`), `EPOCHS` epoch (mặc định 30), batch hiệu dụng 1024, seed 0, benchmark mỗi 10 epoch.
 
 **Bối cảnh:** ở `runs/scale_1M`, khi dùng target top-8, Energy T-JEPA (K = 4) và T-JEPA MSE hoà nhau trên downstream (GLUE avg 62.8 so với 63.7, không task nào khác biệt có ý nghĩa sau Holm). Energy score loại bỏ được centroid degeneracy ở predictor, nhưng hình học của encoder hai bên thay đổi như nhau. Ablation này xem các núm vặn riêng của energy score (K, β, ε) có tạo ra khác biệt ở downstream hay không.
 

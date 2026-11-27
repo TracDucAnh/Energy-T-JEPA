@@ -2,7 +2,7 @@
 # run_full_metric.sh
 # ─────────────────────────────────────────────────────────────────────────────
 # Full-metric study (see FULL_METRIC.md): every baseline and every T-JEPA variant on the budget of
-# the scale study — the same NUM_TRAIN_SENTENCES (default 30M) C4 sentences, 50 epochs, effective batch
+# the scale study — the same NUM_TRAIN_SENTENCES (default 10M) C4 sentences, EPOCHS (default 30), effective batch
 # 1024, seed 0, the benchmark (POS, NER, GLUE, SQuAD F1/EM) every 10 epochs — plus the masking
 # ratio 0.4 for the JEPA family.
 #
@@ -28,8 +28,8 @@
 #   GPUS=0,1,2,3 bash run_full_metric.sh        # one worker per GPU, shared queue
 #   ANALYZE_ONLY=1 bash run_full_metric.sh      # report only
 #
-# Folders: checkpoints in $CKPT_DIR (runs/full_metric_<N>, e.g. 30M), results in $RESULTS_DIR
-# (results/full_metric_<N>: report.md, downstream_tables.md, fig_points_*.png, default_masking/
+# Folders: checkpoints in $CKPT_DIR (runs/full_metric_<N>, e.g. 10M), results in $RESULTS_DIR
+# (results/full_metric_<N>: report.md, downstream_tables.md, fig_points_*[_2x2].{png,pdf}, default_masking/
 # — the scale-study report on the default-masking arms —, logs/<arm>/, run_info.txt).
 # ─────────────────────────────────────────────────────────────────────────────
 set -euo pipefail

@@ -54,7 +54,7 @@ baselines.py           baseline BERT, SpanBERT, ELECTRA, BootBERT, VICReg, Barlo
 lamb.py                optimizer LAMB chép từ ltgoslo/boot-bert (chỉ BootBERT dùng, recipe gốc)
 centroid.py            tập probe (oracle MLM) và các chỉ số centroid degeneracy
 study_lib.sh           phần chung của các study: budget, thư mục, hàng đợi GPU, dữ liệu, bảng nhánh, lấy lại nhánh đã xong
-run_scale.sh           thí nghiệm scale: 12 nhánh cùng budget (NUM_TRAIN_SENTENCES mặc định 30M, 50 epoch, batch 1024) → SCALE.md
+run_scale.sh           thí nghiệm scale: 12 nhánh cùng budget (NUM_TRAIN_SENTENCES mặc định 10M, 30 epoch, 128 token, batch 1024) → SCALE.md
 analyze_scale.py       báo cáo: benchmark, kiểm định ghép cặp, lưới 2×2, cơ chế centroid (tiêu chí C1–C4), so với baseline
 run_full_metric.sh     mọi baseline + mọi biến thể T-JEPA (che 25% và 40%; Energy K,β = 4,1 · 16,1.5 · 16,1.2 · 8,1.2) cùng budget → FULL_METRIC.md
 analyze_full_metric.py báo cáo full-metric: bảng downstream, kiểm định ghép cặp theo họ, cơ chế, hình mức che
