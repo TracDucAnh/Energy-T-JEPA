@@ -31,6 +31,11 @@ NODE_RANK=${NODE_RANK:-0}
 ANALYZE_ONLY=${ANALYZE_ONLY:-0}
 EXTRA=${EXTRA:-}
 PYTHON=${PYTHON:-python}
+# CPU threads per training process. PyTorch/OpenMP default to one thread per core (128 on a big
+# node), and those threads busy-wait: 4 arms then saturate the machine although training runs on the
+# GPU. The data-loader workers are separate processes (data.num_workers) and are not affected.
+CPU_THREADS=${CPU_THREADS:-4}
+export OMP_NUM_THREADS=$CPU_THREADS MKL_NUM_THREADS=$CPU_THREADS OPENBLAS_NUM_THREADS=$CPU_THREADS
 HOST=$(hostname)
 
 read -ra ARMS <<< "${ARMS:-$DEFAULT_ARMS}"
