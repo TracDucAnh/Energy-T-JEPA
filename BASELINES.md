@@ -92,7 +92,15 @@ Code nằm ở `baselines.py` (BERT, SpanBERT, BootBERT, VICReg, Barlow Twins), 
 - **Khác gốc:**
   - **Kiến trúc:** bản gốc là LTG-BERT (NormFormer, attention vị trí tương đối kiểu disentangled, GEGLU, vocab 16k cased, khởi tạo truncated-normal). Ở đây: encoder BERT-base; decoder là 4 lớp BERT nhận vào qua `inputs_embeds`, có position embedding tuyệt đối riêng (thay cho vị trí tương đối); các head khởi tạo theo BERT (normal 0.02).
   - **Ẩn token bị che:** bỏ token bị che khỏi attention key thay vì xoá hẳn khỏi chuỗi. Với position embedding tuyệt đối, trạng thái các token nhìn thấy là như nhau.
-  - **Optimizer và quy mô:** bản gốc dùng LAMB lr 5e-3, batch 4096 × 256 token, 62,5k bước, weight decay cosine 0.02 → 0.2. Ở đây dùng optimizer và budget chung.
+  - **Optimizer: dùng recipe gốc, không dùng optimizer chung.** Với AdamW chung (lr 2e-4), BootBERT sụp đổ ngay trong epoch đầu: hạng hiệu dụng của trạng thái token còn 2,4 ở bước 1k và 1,0 từ bước 3k; latent loss về đúng 0 từ bước 4k; mọi token ra cùng một vector từ bước 8k (std 0,001, cos 1,0). MLM không bao giờ vượt mức đoán theo tần suất từ (cross-entropy 7,2 nats, accuracy khoảng 5%), trong khi BERT với cùng optimizer đạt 18% ở bước 1k. Downstream vì thế bằng mức lớp phổ biến nhất (POS 16, NER 0, GLUE 30,7). Vì vậy BootBERT chạy optimizer gốc của `pretrain/train.py`:
+    - LAMB (`lamb.py`, chép nguyên từ repo, kể cả đặc điểm: trust ratio chỉ áp cho nhóm có weight decay), β = (0.9, 0.98), eps 1e-6;
+    - lr 5e-3, warmup tuyến tính 1,6% số bước, cosine xuống 10% (5e-4);
+    - weight decay cosine 0.02 → 0.2, không decay bias, norm và embedding;
+    - grad clip 2.0.
+    
+    Cấu hình: `optim.name=lamb` và các khoá `optim.*` trong `study_lib.sh`.
+  - **Quy mô giữ chung:** cùng số câu, số epoch và batch hiệu dụng (1024 câu) với mọi nhánh. Bản gốc dùng batch 4096 × 256 token, 62,5k bước; ở đây một batch chỉ khoảng 30k token, nên lr 5e-3 của LAMB được dùng ở batch token nhỏ hơn nhiều so với bản gốc.
+  - **Trong paper:** ghi rằng với setting chung BootBERT sụp đổ, nên báo cáo nó với recipe gốc. Bản sụp đổ nên giữ lại làm bằng chứng trong appendix (xem `FULL_METRIC.md`, mục "BootBERT").
   - **Tỷ lệ che thực tế 21,8%** trên câu C4. Thuật toán gốc được viết cho đoạn dài; trên câu ngắn, việc lấy ít nhất 1 token và span cuối vượt chỉ tiêu đẩy tỷ lệ lên.
 
 ## 4. Joint embedding

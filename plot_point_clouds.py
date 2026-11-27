@@ -1,17 +1,21 @@
 # plot_point_clouds.py
 # ─────────────────────────────────────────────────────────────────────────────
-# Point clouds of the scale-study models on one 2 × 5 canvas per view:
-#   row 1  BERT · SpanBERT · ELECTRA (discriminator) · data2vec · BootBERT
-#   row 2  VICReg · Barlow Twins · Naive T-JEPA (I-JEPA-style) · T-JEPA MSE (top-8, ours)
-#          · Energy T-JEPA (top-8, ours)
+# Point clouds of the scale-study models, two canvases per view:
+#   2 × 5  row 1  BERT · SpanBERT · ELECTRA (discriminator) · data2vec · BootBERT
+#          row 2  VICReg · Barlow Twins · Naive T-JEPA (I-JEPA-style) · T-JEPA MSE (top-8, ours)
+#                 · Energy T-JEPA (top-8, ours)
+#   2 × 2  the latent-prediction ladder: data2vec → Naive T-JEPA → T-JEPA MSE top-8 → Energy T-JEPA top-8
 # Each panel shows the backbone evaluated downstream (ELECTRA: the discriminator, BootBERT: the
 # student, the T-JEPA family and data2vec: the EMA target encoder).
-#   fig_points_tokens.png     token embeddings of pretraining val sentences, colored by lexical category
-#   fig_points_sentences.png  mean-pooled AG News test sentences (the downstream feature), colored by topic
-# Embeddings are L2-normalized and projected with PCA, all panels on the same axes, so a
+#   fig_points_tokens[_2x2].{png,pdf}     token embeddings of pretraining val sentences, by lexical category
+#   fig_points_sentences[_2x2].{png,pdf}  mean-pooled AG News test sentences (the downstream feature), by topic
+# Embeddings are L2-normalized and projected with PCA, all panels of a canvas on the same axes, so a
 # collapsed model shows up as a dot and an anisotropic one as a thin streak (t-SNE/UMAP
-# would rescale every cloud). Each panel reports the PC1/PC2 variance share, the total
-# variance, the effective rank, the mean cosine and (sentences) the 10-NN topic accuracy.
+# would rescale every cloud). A cloud smaller than 10% of the shared axes is drawn as a ringed
+# clump, with an inset zoomed to its own extent (the zoom factor is printed) so the clumped points
+# stay visible. Each panel reports the PC1/PC2 variance share, the total variance, the effective
+# rank, the mean cosine and (sentences) the 10-NN topic accuracy. Fonts: Times New Roman
+# (analyze_run.py), sized for the canvas printed at the paper's text (2 × 5) or column (2 × 2) width.
 #
 #   python plot_point_clouds.py --run_dir runs/scale_1M      # run automatically by run_scale.sh
 # ─────────────────────────────────────────────────────────────────────────────
@@ -48,7 +52,19 @@ PANELS = [  # (arm, title, subtitle), row-major on the 2 × 5 canvas
     ("mse_topk", "T-JEPA MSE (ours)", "top-8, squared error"),
     ("energy_topk", "Energy T-JEPA (ours)", "top-8, β = 1, K = 4"),
 ]
-NROWS, NCOLS = 2, 5
+LADDER = {"d2v": "data2vec", "naive_tjepa": "Naive T-JEPA",            # the 2 × 2 canvas, row-major,
+          "mse_topk": "T-JEPA MSE top-8", "energy_topk": "Energy T-JEPA top-8"}   # with one-line titles
+# canvas geometry in inches and font sizes in pt. The 2 × 5 canvas (~15 in) is printed at text
+# width (~7 in, scale ≈ 0.47); the 2 × 2 canvas (~6.6 in square) at column width (~3.3 in, scale ≈ 0.5):
+# printed sizes ≈ 8–9 pt titles, 7 pt statistics. `square`: the canvas is as tall as it is wide, the
+# panels then are wider than tall (equal data aspect kept, the x range widened); `compact`: one-line
+# titles and short statistics (effective rank, cosine, 10-NN), the configuration goes to the caption.
+LAYOUTS = {
+    "2x5": dict(nrows=2, ncols=5, side=2.75, gap=0.3, fs=dict(title=18, sub=15, stats=14.5, legend=17), legend_cols=4),
+    "2x2": dict(nrows=2, ncols=2, side=3.0, gap=0.35, fs=dict(title=19, sub=16, stats=15, legend=14), legend_cols=4,
+                square=True, compact=True),
+}
+CLUMP = 0.10            # a cloud whose extent is below this share of the shared axes gets a zoomed inset
 CATEGORIES = ["content word", "function word", "punctuation", "subword piece"]
 CAT_COLORS = [C1, C2, C3, C4]
 AG_CLASSES = ["World", "Sports", "Business", "Sci/Tech"]
@@ -158,15 +174,14 @@ def knn_accuracy(Xn: torch.Tensor, y: torch.Tensor, k: int = 10, chunk: int = 20
 
 # ── figure ────────────────────────────────────────────────────────────────────
 
-# font sizes (pt): the 15 in wide canvas is printed at about text width (~0.47 scale)
-FS_TITLE, FS_SUB, FS_STATS, FS_LEGEND = 18, 15, 14.5, 17
-
-
-def style_panel(ax, title, subtitle, lim):
-    """Title and subtitle above, no tick labels (PCA coordinates carry no meaning; the axes are shared)."""
-    ax.set_title(f"{title}\n", fontsize=FS_TITLE, color=INK, loc="left", fontweight="bold", pad=2)
-    ax.text(0, 1.012, subtitle, transform=ax.transAxes, fontsize=FS_SUB, color=MUTED, ha="left", va="bottom")
-    ax.set_xlim(-lim, lim)
+def style_panel(ax, title, subtitle, lim, fs, ratio=1.0):
+    """Title (and subtitle) above, no tick labels (PCA coordinates carry no meaning; the axes are shared).
+    `ratio` = panel width / height: the x range is widened by it so the data aspect stays equal."""
+    ax.set_title(f"{title}\n" if subtitle else title, fontsize=fs["title"], color=INK, loc="left",
+                 fontweight="bold", pad=2 if subtitle else 4)
+    if subtitle:
+        ax.text(0, 1.012, subtitle, transform=ax.transAxes, fontsize=fs["sub"], color=MUTED, ha="left", va="bottom")
+    ax.set_xlim(-lim * ratio, lim * ratio)
     ax.set_ylim(-lim, lim)
     ax.set_aspect("equal")
     ax.grid(True, color=GRID, linewidth=0.6)
@@ -175,41 +190,92 @@ def style_panel(ax, title, subtitle, lim):
         side.set_color(GRID)
 
 
+def extent(g) -> float:
+    return float(np.percentile(np.abs(g["coords"]), 99.5))
+
+
 def shared_limit(geoms):
-    m = max(float(np.percentile(np.abs(g["coords"]), 99.5)) for g in geoms)
-    return max(m * 1.1, 0.05)
+    return max(max(extent(g) for g in geoms) * 1.1, 0.05)
 
 
-def stats_text(g, extra=""):
+def stats_text(g, extra="", compact=False):
+    if compact:
+        return f"eff. rank {g['eff_rank']:.0f} · cos {g['mean_cos']:.2f}" + extra
     ev = g["evr"]
     return (f"PC1/2: {100 * ev[0]:.0f}%/{100 * ev[1]:.0f}% · var {g['total_var']:.2g}\n"
             f"eff. rank {g['eff_rank']:.0f} · cos {g['mean_cos']:.2f}" + extra)
 
 
-def cloud_figure(panels, legend, out, size, alpha):
-    """NROWS × NCOLS canvas. `panels`: one (title, subtitle, geometry or None, colors, extra text) per slot;
-    all panels share the axes; the statistics sit under each panel. A missing checkpoint keeps its slot.
-    No figure title: what is plotted belongs in the paper's caption."""
-    n_lines = 2 + max(extra.count("\n") for *_, extra in panels)
-    fig, axes = plt.subplots(NROWS, NCOLS, figsize=(3.0 * NCOLS, 4.05 * NROWS + 0.12 * n_lines), squeeze=False)
-    fig.subplots_adjust(left=0.01, right=0.99, top=0.85, bottom=0.03 + 0.045 * n_lines,
-                        wspace=0.12, hspace=0.38 + 0.11 * n_lines)
+def draw_cloud(ax, g, cols, lim, size, alpha, fs, ratio=1.0):
+    """The cloud on the shared axes; a clump (extent < CLUMP · lim) is drawn opaque and ringed, with an
+    inset zoomed to its own extent so its points stay visible."""
+    order = np.random.default_rng(0).permutation(len(g["coords"]))   # no category painted on top
+    xy, c = g["coords"][order], np.asarray(cols)[order]
+    e = extent(g)
+    if e >= CLUMP * lim:                                   # decided from the data, never by model name
+        ax.scatter(xy[:, 0], xy[:, 1], c=c, s=size, alpha=alpha, linewidths=0, rasterized=True)
+        return
+    ax.scatter(xy[:, 0], xy[:, 1], c=c, s=max(size, 1) * 12, alpha=0.9, linewidths=0, rasterized=True)
+    ring = max(1.3 * e, 0.06 * lim)                     # stays clear of the inset (top right)
+    ax.add_patch(plt.Circle((0, 0), ring, fill=False, ls="--", lw=1.0, color=INK))
+    ins = ax.inset_axes([0.97 - 0.42 / ratio, 0.55, 0.42 / ratio, 0.42])   # square in inches
+    for side in ins.spines.values():
+        side.set(color=INK, linestyle="--", linewidth=1.0)
+    ins.set_facecolor("white")
+    ins.tick_params(length=0, labelbottom=False, labelleft=False)
+    ins.set_aspect("equal")
+    if e < 1e-9:
+        ins.text(0.5, 0.5, "all points\nidentical", transform=ins.transAxes, ha="center", va="center",
+                 fontsize=fs["stats"] * 0.85, color=INK)
+        return
+    ins.scatter(xy[:, 0], xy[:, 1], c=c, s=max(size, 1) * 1.5, alpha=min(1.0, alpha * 1.5), linewidths=0,
+                rasterized=True)
+    ins.set_xlim(-1.2 * e, 1.2 * e)
+    ins.set_ylim(-1.2 * e, 1.2 * e)
+    ax.text(0.97, 0.53, f"zoom ×{lim / (1.2 * e):,.0f}", transform=ax.transAxes, ha="right", va="top",
+            fontsize=fs["stats"] * 0.85, color=INK)                    # under the inset, clear of the points
+
+
+def cloud_figure(panels, legend, out, size, alpha, layout="2x5"):
+    """`layout` canvas (LAYOUTS). `panels`: one (title, subtitle, geometry or None, colors, extra text) per
+    slot, row-major; all panels share the axes; the statistics sit under each panel; a missing
+    checkpoint keeps its slot. Placement is in inches, so the font sizes hold for every canvas. No
+    figure title: what is plotted belongs in the paper's caption. Saves <out>.png and <out>.pdf."""
+    L = LAYOUTS[layout]
+    nrows, ncols, aw, gap, fs = L["nrows"], L["ncols"], L["side"], L["gap"], L["fs"]
+    compact = L.get("compact", False)
+    n_lines = (1 if compact else 2) + max(extra.count("\n") for *_, extra in panels)
+    pt = 1 / 72
+    title_h = (1 if compact else 2) * fs["title"] * 1.25 * pt + 0.08
+    stats_h = n_lines * fs["stats"] * 1.2 * pt + 0.25
+    legend_rows = -(-len(legend) // L["legend_cols"])
+    legend_h = legend_rows * fs["legend"] * 1.7 * pt + 0.2
+    margin = 0.1
+    W = 2 * margin + ncols * aw + (ncols - 1) * gap
+    # panel height: square panels, or whatever makes the canvas square
+    ah = (W - legend_h - margin) / nrows - title_h - stats_h if L.get("square") else aw
+    row_h = title_h + ah + stats_h
+    H = legend_h + nrows * row_h + margin
+    fig = plt.figure(figsize=(W, H))
     lim = shared_limit([g for _, _, g, _, _ in panels if g is not None])
-    for ax, (name, sub, g, cols, extra) in zip(axes.flat, panels):
-        style_panel(ax, name, sub, lim)
+    for i, (name, sub, g, cols, extra) in enumerate(panels):
+        r, c = divmod(i, ncols)
+        bottom = H - legend_h - r * row_h - title_h - ah
+        ax = fig.add_axes([(margin + c * (aw + gap)) / W, bottom / H, aw / W, ah / H])
+        style_panel(ax, name, "" if compact else sub, lim, fs, ratio=aw / ah)
         if g is None:
             ax.text(0.5, 0.5, "checkpoint\nnot found", transform=ax.transAxes, ha="center", va="center",
-                    fontsize=FS_STATS, color=MUTED)
+                    fontsize=fs["stats"], color=MUTED)
             continue
-        order = np.random.default_rng(0).permutation(len(g["coords"]))   # no category painted on top
-        ax.scatter(g["coords"][order, 0], g["coords"][order, 1], c=np.asarray(cols)[order],
-                   s=size, alpha=alpha, linewidths=0, rasterized=True)
-        ax.text(0, -0.03, stats_text(g, extra), transform=ax.transAxes, fontsize=FS_STATS,
+        draw_cloud(ax, g, cols, lim, size, alpha, fs, ratio=aw / ah)
+        ax.text(0, -0.03 * aw / ah, stats_text(g, extra, compact), transform=ax.transAxes, fontsize=fs["stats"],
                 color=INK, ha="left", va="top", linespacing=1.15)
-    handles = [plt.Line2D([], [], ls="", marker="o", ms=11, color=c, label=l) for l, c in legend]
-    fig.legend(handles=handles, loc="upper center", ncol=len(handles), frameon=False, fontsize=FS_LEGEND,
-               bbox_to_anchor=(0.5, 1.0), labelcolor=INK, handletextpad=0.3, columnspacing=1.8)
-    fig.savefig(out, dpi=200, facecolor="white")
+    handles = [plt.Line2D([], [], ls="", marker="o", ms=fs["legend"] * 0.65, color=c, label=l) for l, c in legend]
+    fig.legend(handles=handles, loc="upper center", ncol=L["legend_cols"], frameon=False, fontsize=fs["legend"],
+               bbox_to_anchor=(0.5, 1 - 0.08 / H), labelcolor=INK, handletextpad=0.1 if compact else 0.3,
+               columnspacing=0.7 if compact else 1.8)
+    for ext in ("png", "pdf"):
+        fig.savefig(f"{out}.{ext}", dpi=300, facecolor="white")
     plt.close(fig)
 
 
@@ -246,14 +312,13 @@ def main():
     sent_colors = [AG_COLORS[int(y)] for y in sent_y]
     tok_colors = None
 
-    tok_panels, sent_panels = [], []
+    tok_panel, sent_panel = {}, {}                       # arm → panel, computed once for both canvases
     for arm, name, sub in PANELS:
         if ckpt(arm).exists():
             enc = load_backbone(ckpt(arm), device)
         else:
             print(f"no {ckpt(arm)}: {name} panel left empty")
-            tok_panels.append((name, sub, None, None, ""))
-            sent_panels.append((name, sub, None, None, ""))
+            tok_panel[arm] = sent_panel[arm] = (name, sub, None, None, "")
             continue
         T, ids, _ = embed(enc, tok_seqs, device)          # token cloud
         _, _, S = embed(enc, sent_seqs, device)            # labelled sentence cloud
@@ -265,19 +330,27 @@ def main():
         knn = knn_accuracy(g_s["Xn"], sent_y)
         for g in (g_t, g_s):
             g.pop("Xn")
-        tok_panels.append((name, sub, g_t, tok_colors, ""))
-        sent_panels.append((name, sub, g_s, sent_colors, f"\n10-NN acc. {100 * knn:.1f}%"))
+        tok_panel[arm] = (name, sub, g_t, tok_colors, "")
+        sent_panel[arm] = (name, sub, g_s, sent_colors, f"\n10-NN acc. {100 * knn:.1f}%")
         print(f"{name} ({sub}): token eff. rank {g_t['eff_rank']:.0f}, cos {g_t['mean_cos']:.2f}; "
               f"sentence 10-NN acc {knn:.3f}", flush=True)
 
     n_tok = len(tok_colors)
-    cloud_figure(tok_panels, list(zip(CATEGORIES, CAT_COLORS)), out_dir / "fig_points_tokens.png",
-                 size=0.5 if n_tok > 30000 else 1.2, alpha=0.25 if n_tok > 30000 else 0.35)
-    cloud_figure(sent_panels, list(zip(AG_CLASSES, AG_COLORS)), out_dir / "fig_points_sentences.png",
-                 size=2, alpha=0.45)
+    tok_style = dict(size=0.5 if n_tok > 30000 else 1.2, alpha=0.25 if n_tok > 30000 else 0.35)
+    saved = []
+    for layout, arms, suffix in (("2x5", [a for a, _, _ in PANELS], ""), ("2x2", list(LADDER), "_2x2")):
+        for view, panel, legend, style in (("tokens", tok_panel, list(zip(CATEGORIES, CAT_COLORS)), tok_style),
+                                           ("sentences", sent_panel, list(zip(AG_CLASSES, AG_COLORS)),
+                                            dict(size=2, alpha=0.45))):
+            out = out_dir / f"fig_points_{view}{suffix}"
+            panels = [panel[a] for a in arms]
+            if layout == "2x2":                         # one-line ladder titles
+                panels = [(LADDER[a], "", *p[2:]) for a, p in zip(arms, panels)]
+            cloud_figure(panels, legend, out, layout=layout, **style)
+            saved.append(f"{out.name}.{{png,pdf}}")
     print(f"epoch {args.epoch}: {n_tok:,} tokens from {len(tok_seqs):,} {source}; "
           f"{len(sent_y):,} AG News test sentences (for the captions)")
-    print(f"saved {out_dir / 'fig_points_tokens.png'} and {out_dir / 'fig_points_sentences.png'}")
+    print(f"saved in {out_dir}: " + ", ".join(saved))
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@
 #   report.md             1. setup and cost  2. downstream (token · GLUE · QA, SQuAD F1 and EM)
 #                         3. paired-test summaries (Holm within each family):
 #                            ours vs baselines · masking 40% vs 25% · energy score vs MSE ·
-#                            K = 16, β = 1.5 vs K = 4, β = 1
+#                            each other Energy setting (K, β) vs K = 4, β = 1
 #                         4. mechanism: centroid degeneracy for every arm with a predictor
 #   paired_tests.md       every paired test behind section 3 (task by task)
 #   downstream_tables.md  the three downstream tables alone
@@ -43,7 +43,7 @@ BASELINES = [  # (arm, name, group · configuration)
     ("spanbert", "SpanBERT", "MLM · span boundary objective"),
     ("electra", "ELECTRA", "replaced token detection"),
     ("d2v", "data2vec", "latent prediction · top-10 FFN"),
-    ("bootbert", "BootBERT", "latent prediction · EMA last layer + MLM"),
+    ("bootbert", "BootBERT", "latent prediction · EMA last layer + MLM · original LAMB recipe"),
     ("vicreg", "VICReg", "joint embedding"),
     ("barlow_twins", "Barlow Twins", "joint embedding"),
 ]
@@ -54,8 +54,12 @@ JEPA = [  # (arm at the default masking, name, configuration); "<arm>_m40" = the
     ("mse_topk", "T-JEPA MSE (ours)", "top-8 targets"),
     ("energy_topk", "Energy T-JEPA (ours)", "top-8 targets, K = 4, β = 1"),
     ("energy_topk_K16b15", "Energy T-JEPA (ours)", "top-8 targets, K = 16, β = 1.5"),
+    ("energy_topk_K16b12", "Energy T-JEPA (ours)", "top-8 targets, K = 16, β = 1.2"),
+    ("energy_topk_K8b12", "Energy T-JEPA (ours)", "top-8 targets, K = 8, β = 1.2"),
 ]
-OURS = ["energy_topk", "energy_topk_K16b15", "mse_topk"]
+SETTINGS = {"energy_topk_K16b15": "K16 β1.5", "energy_topk_K16b12": "K16 β1.2",   # Energy (K, β) other than
+            "energy_topk_K8b12": "K8 β1.2"}                                        # K = 4, β = 1 → short label
+OURS = ["energy_topk", *SETTINGS, "mse_topk"]
 M40 = "_m40"
 
 
@@ -120,9 +124,9 @@ FAMILIES = [  # (key, title, description, pairs (reference, compared))
      lambda names: [(a, a + M40) for a, *_ in JEPA]),
     ("objective", "Energy score vs squared error", "Same target and masking; Δ = energy − MSE.",
      lambda names: [(m + s, e + s) for s in ("", M40) for m, e in
-                    (("mse_topk", "energy_topk"), ("mse_topk", "energy_topk_K16b15"), ("mse_last", "energy_last"))]),
-    ("setting", "Energy T-JEPA: K = 16, β = 1.5 vs K = 4, β = 1", "Same masking; Δ = (K = 16, β = 1.5) − (K = 4, β = 1).",
-     lambda names: [("energy_topk" + s, "energy_topk_K16b15" + s) for s in ("", M40)]),
+                    [("mse_topk", "energy_topk"), *[("mse_topk", a) for a in SETTINGS], ("mse_last", "energy_last")]]),
+    ("setting", "Energy T-JEPA: other (K, β) vs K = 4, β = 1", "Same masking; Δ = (K, β) − (K = 4, β = 1).",
+     lambda names: [("energy_topk" + s, a + s) for a in SETTINGS for s in ("", M40)]),
 ]
 
 
@@ -187,7 +191,7 @@ def section_mechanism(run, names, epoch) -> list[str]:
 
 def fig_masking(arms, units, epoch, out) -> bool:
     """One panel per test set: each JEPA variant at 25% (●) and 40% (▲) masking."""
-    variants = [(a, describe(a)[0] + ("\nK16 β1.5" if "K16" in a else "")) for a, *_ in JEPA
+    variants = [(a, describe(a)[0] + (f"\n{SETTINGS[a]}" if a in SETTINGS else "")) for a, *_ in JEPA
                 if a in arms and a + M40 in arms]
     if not variants:
         return False

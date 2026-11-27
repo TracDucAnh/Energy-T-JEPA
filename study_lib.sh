@@ -7,7 +7,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
 
 # ── pretraining budget: shared by EVERY arm ──
-NUM_TRAIN_SENTENCES=${NUM_TRAIN_SENTENCES:-1000000}   # C4 sentences used for pretraining
+NUM_TRAIN_SENTENCES=${NUM_TRAIN_SENTENCES:-30000000} # C4 sentences used for pretraining (default 30M)
 EPOCHS=${EPOCHS:-50}
 BATCH_SIZE=${BATCH_SIZE:-1024}                         # effective batch; micro-batches via grad accumulation
 GRAD_ACCUM=${GRAD_ACCUM:-auto}                         # or a fixed integer
@@ -84,6 +84,12 @@ worker() {
   WORKER_PID=${BASHPID:-$(exec sh -c 'echo $PPID')}   # this worker's own PID (bash 3 has no BASHPID)
   trap '[ -n "$current" ] && release "$current"' EXIT
   for arm in $(my_arms); do
+    if [ -f "$CKPT_DIR/$arm/config.yaml" ] && ! config_matches "$CKPT_DIR/$arm/config.yaml" "$arm"; then
+      log "[$arm] SKIPPED: $CKPT_DIR/$arm was trained with another config (e.g. an older recipe)."
+      log "[$arm] move it away to retrain:  mv $CKPT_DIR/$arm $CKPT_DIR/${arm}_old; rm -f $CKPT_DIR/units_ep*_$arm.pt"
+      failed=1
+      continue
+    fi
     arm_done "$arm" && continue
     claim "$arm" || continue
     current=$arm
@@ -181,8 +187,14 @@ ema.start=0.999 ema.end=0.9999 ema.ramp_frac=0.1" ;;
     bert_mlm)    echo "model.family=bert_mlm data.masking=bert data.mask_ratio=0.15" ;;
     spanbert)    echo "model.family=spanbert data.masking=spanbert data.mask_ratio=0.15" ;;
     electra)     echo "model.family=electra data.masking=electra data.mask_ratio=0.15" ;;
+    # BootBERT collapses with the shared AdamW recipe (latent loss 0 and rank-1 states by step ~4k,
+    # MLM stuck at unigram accuracy), so it runs its original optimizer (ltgoslo/boot-bert train.py:
+    # LAMB lr 5e-3 → 10% cosine, warmup 1.6%, weight decay 0.02 → 0.2 cosine, none on embeddings,
+    # clip 2.0); data, epochs and effective batch stay shared
     bootbert)    echo "model.family=bootbert data.masking=bootbert data.mask_ratio=0.15 \
-ema.start=0.996 ema.end=1.0 ema.ramp_frac=1.0" ;;
+ema.start=0.996 ema.end=1.0 ema.ramp_frac=1.0 optim.name=lamb optim.lr=0.005 optim.min_lr=0.0005 \
+optim.eps=0.000001 optim.warmup_frac=0.016 optim.weight_decay=0.02 optim.weight_decay_end=0.2 \
+optim.no_decay_embeddings=true optim.grad_clip=2.0" ;;
     vicreg)      echo "model.family=vicreg data.masking=two_views data.mask_ratio=0.15 \
 data.mask_ratio_max=0.20 data.max_span_length=5" ;;
     barlow_twins) echo "model.family=barlow_twins data.masking=two_views data.mask_ratio=0.15 \
@@ -191,20 +203,13 @@ data.mask_ratio_max=0.20 data.max_span_length=5" ;;
   esac
 }
 
-# import_arm <source run dir> <source arm> <arm here>: reuse a finished arm of another study (checkpoints, logs, centroid units, paired-test
-# predictions) only when it was trained with exactly the config this study would use for it
-# (model, loss, data, optimizer, EMA, seed; paths, logging and evaluation settings aside);
-# otherwise the arm is trained here
-import_arm() {
-  local srcdir=$1; shift
-  local src=$srcdir/$1 dst=$CKPT_DIR/$2 f
-  arm_done "$2" && return 0
-  if [ ! -f "$src/logs/downstream.jsonl" ] || ! grep -q "\"epoch\": $EPOCHS[,}]" "$src/logs/downstream.jsonl"; then
-    log "[$2] no finished $src: it will be trained here"
-    return 0
-  fi
+# config_matches <config.yaml> <arm>: 0 if that config is the one this study would train <arm> with
+# (model, loss, data, optimizer, EMA, seed; paths, memory-only, logging and evaluation settings
+# aside; keys added to default.yaml after the run was made are ignored); otherwise prints the
+# differing keys and returns 1
+config_matches() {
   # shellcheck disable=SC2046  # word splitting of the override lists is intended
-  if ! $PYTHON - "$src/config.yaml" $COMMON $(arm_overrides "$2") $EXTRA <<'EOF'
+  $PYTHON - "$1" $COMMON $(arm_overrides "$2") $EXTRA <<'EOF'
 import sys, yaml
 from pretrain import load_config
 src = yaml.safe_load(open(sys.argv[1]))
@@ -228,7 +233,20 @@ if bad:
     print("  config differs (found, wanted):", bad)
     sys.exit(1)
 EOF
-  then
+}
+
+# import_arm <source run dir> <source arm> <arm here>: reuse a finished arm of another study (checkpoints, logs, centroid units, paired-test
+# predictions) only when it was trained with exactly the config this study would use for it;
+# otherwise the arm is trained here
+import_arm() {
+  local srcdir=$1; shift
+  local src=$srcdir/$1 dst=$CKPT_DIR/$2 f
+  arm_done "$2" && return 0
+  if [ ! -f "$src/logs/downstream.jsonl" ] || ! grep -q "\"epoch\": $EPOCHS[,}]" "$src/logs/downstream.jsonl"; then
+    log "[$2] no finished $src: it will be trained here"
+    return 0
+  fi
+  if ! config_matches "$src/config.yaml" "$2"; then
     log "[$2] $src was trained with another config: it will be trained here"
     return 0
   fi

@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 from pathlib import Path
 
 import matplotlib
@@ -24,7 +25,17 @@ import yaml
 
 # every figure of the project (all plotting scripts import this module): Times New Roman for
 # text, STIX (Times-like) for math; the later families only supply glyphs Times New Roman lacks,
-# or replace it on machines without it (Nimbus Roman / Liberation Serif are metric-compatible)
+# or replace it on machines without it (Nimbus Roman / Liberation Serif are metric-compatible).
+# Linux servers rarely have Times New Roman: copy its .ttf files (macOS:
+# /System/Library/Fonts/Supplemental/Times New Roman*.ttf) into fonts/ next to this file (gitignored)
+# or into $FIGURE_FONT_DIR. Fonts installed after matplotlib built its cache (ttf-mscorefonts-installer)
+# are picked up from the system folders too.
+_font_dirs = [Path(__file__).parent / "fonts", *filter(None, [os.environ.get("FIGURE_FONT_DIR")]),
+              Path("/usr/share/fonts/truetype/msttcorefonts"), Path("/usr/share/fonts/msttcore")]
+for _d in _font_dirs:
+    for _f in sorted(_d.glob("*.[tT][tT][fF]")) if _d.is_dir() else []:
+        if "times" in _f.name.lower():
+            matplotlib.font_manager.fontManager.addfont(str(_f))
 _installed = {f.name for f in matplotlib.font_manager.fontManager.ttflist}
 plt.rcParams.update({
     "font.family": [f for f in ("Times New Roman", "Times", "Nimbus Roman", "Liberation Serif", "STIXGeneral",

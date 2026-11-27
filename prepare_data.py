@@ -50,15 +50,15 @@ def iter_sentences(ds, min_words, max_words):
 
 
 def tokenize_split(sentences, tokenizer, max_length, out_dir: Path, split: str, chunk=20_000):
-    ids, offsets = [], [0]
+    # one uint16 array per chunk: a flat Python list of ids would need ~30 GB at 30M sentences
+    ids, lengths = [], []
     for i in range(0, len(sentences), chunk):
         enc = tokenizer(sentences[i:i + chunk], truncation=True, max_length=max_length,
                         add_special_tokens=True)["input_ids"]
-        for e in enc:
-            ids.extend(e)
-            offsets.append(offsets[-1] + len(e))
-    ids = np.asarray(ids, dtype=np.uint16)          # vocab 30522 < 65536
-    offsets = np.asarray(offsets, dtype=np.int64)
+        ids.append(np.fromiter((t for e in enc for t in e), dtype=np.uint16))   # vocab 30522 < 65536
+        lengths.append(np.fromiter((len(e) for e in enc), dtype=np.int64, count=len(enc)))
+    ids = np.concatenate(ids)
+    offsets = np.concatenate([[0], np.cumsum(np.concatenate(lengths))]).astype(np.int64)
     np.save(out_dir / f"{split}_ids.npy", ids)
     np.save(out_dir / f"{split}_offsets.npy", offsets)
     lengths = np.diff(offsets)
@@ -106,7 +106,9 @@ def main():
     meta = dict(source=f"{args.dataset}/{args.dataset_config}", tokenizer=args.tokenizer,
                 max_length=args.max_length)
     for split, sents in splits.items():
-        (out_dir / f"{split}.txt").write_text("\n".join(sents) + "\n", encoding="utf-8")
+        with open(out_dir / f"{split}.txt", "w", encoding="utf-8") as f:
+            for i in range(0, len(sents), 100_000):
+                f.write("\n".join(sents[i:i + 100_000]) + "\n")
         meta[split] = tokenize_split(sents, tokenizer, args.max_length, out_dir, split)
         print(f"  {split}: {meta[split]}")
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=2))

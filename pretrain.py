@@ -35,6 +35,7 @@ from baselines import ELECTRA, BarlowTwins, BertMLM, BootBERT, SpanBERT, VICReg
 from centroid import centroid_stats, load_probe
 from data import SentenceDataset, SpanMaskCollator, fixed_batches, make_loader
 from diagnostics import evaluate_val_loss, run_diagnostics
+from lamb import Lamb
 from downstream import evaluate_backbone
 from tjepa import EnergyTJEPA
 
@@ -66,8 +67,15 @@ class JsonlLogger:
 
 # ── schedules ─────────────────────────────────────────────────────────────────
 
+def warmup_steps(total: int, o: dict) -> int:
+    """optim.warmup_frac (a fraction of the run, BootBERT's recipe) if set, else optim.warmup_steps capped at 10%."""
+    if o.get("warmup_frac") is not None:
+        return max(int(total * o["warmup_frac"]), 1)
+    return min(o["warmup_steps"], max(total // 10, 1))
+
+
 def lr_at(step: int, total: int, o: dict) -> float:
-    warmup = min(o["warmup_steps"], max(total // 10, 1))
+    warmup = warmup_steps(total, o)
     if step < warmup:
         return o["lr"] * (step + 1) / warmup
     progress = (step - warmup) / max(total - warmup, 1)
@@ -80,17 +88,36 @@ def tau_at(step: int, total: int, e: dict) -> float:
     return e["start"] + (e["end"] - e["start"]) * min(step / ramp, 1.0)
 
 
+def wd_at(step: int, total: int, o: dict) -> float:
+    """optim.weight_decay, or a cosine from it to optim.weight_decay_end over the run when that is set
+    (boot-bert utils.CosineWDSchedule)."""
+    end = o.get("weight_decay_end")
+    if end is None:
+        return o["weight_decay"]
+    wd = end + (o["weight_decay"] - end) * 0.5 * (1 + math.cos(math.pi * min(step / max(total, 1), 1.0)))
+    return max(end, wd) if end <= o["weight_decay"] else min(end, wd)
+
+
 # ── training pieces ───────────────────────────────────────────────────────────
 
 def build_optimizer(model, o: dict, device):
+    """optim.name = adamw (every arm) | lamb (BootBERT's original recipe, lamb.py). No weight decay on
+    biases and norms (ndim < 2), nor on embeddings when optim.no_decay_embeddings (boot-bert)."""
     decay, no_decay = [], []
     for name, p in model.named_parameters():
         if p.requires_grad:
-            (no_decay if p.ndim < 2 else decay).append(p)
+            skip = p.ndim < 2 or (o.get("no_decay_embeddings", False) and "embedding" in name)
+            (no_decay if skip else decay).append(p)
     groups = [dict(params=decay, weight_decay=o["weight_decay"]),
               dict(params=no_decay, weight_decay=0.0)]
-    opt = torch.optim.AdamW(groups, lr=o["lr"], betas=(0.9, 0.98),
-                            fused=torch.device(device).type == "cuda")
+    name = o.get("name", "adamw")
+    if name == "adamw":
+        opt = torch.optim.AdamW(groups, lr=o["lr"], betas=(0.9, 0.98), eps=o.get("eps", 1e-8),
+                                fused=torch.device(device).type == "cuda")
+    elif name == "lamb":
+        opt = Lamb(groups, lr=o["lr"], betas=(0.9, 0.98), eps=o.get("eps", 1e-6))
+    else:
+        raise ValueError(f"optim.name must be 'adamw' or 'lamb', got {name!r}")
     return opt, decay + no_decay
 
 
@@ -358,9 +385,11 @@ def main():
             if i >= steps_per_epoch * accum:                  # drop an incomplete last accumulation group
                 break
             if i % accum == 0:
-                lr = lr_at(step, total_steps, o)
+                lr, wd = lr_at(step, total_steps, o), wd_at(step, total_steps, o)
                 for g in opt.param_groups:
                     g["lr"] = lr
+                    if g["weight_decay"] != 0.0:
+                        g["weight_decay"] = wd
                 opt.zero_grad(set_to_none=True)
             batch = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
             out = forward_backward(model, batch, 1.0 / accum, amp_dtype, device)
@@ -385,7 +414,7 @@ def main():
                 if "pair" in rec:
                     rec["disp_ratio"] = rec["pair"] / max(rec["attraction"], 1e-12)
                 rec.update(step=step, epoch=step / steps_per_epoch,
-                           lr=lr, tau=tau, tok_per_s=float(n_tok) / dt,
+                           lr=lr, wd=wd, tau=tau, tok_per_s=float(n_tok) / dt,
                            seq_per_s=n_acc * micro / dt)
                 if not math.isfinite(rec["loss"]):
                     raise FloatingPointError(f"non-finite loss at step {step}: {rec}")

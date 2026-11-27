@@ -27,7 +27,7 @@ MODELS = [  # (arm, full name, configuration), by group: MLM · latent predictio
     ("spanbert", "SpanBERT", "MLM · span masking + span boundary objective"),
     ("electra", "ELECTRA", "replaced token detection · 1/3-width generator"),
     ("d2v", "data2vec", "latent prediction · top-10 FFN targets, Smooth L1"),
-    ("bootbert", "BootBERT", "latent prediction · EMA teacher's last layer + 0.1 MLM"),
+    ("bootbert", "BootBERT", "latent prediction · EMA teacher's last layer + 0.1 MLM · original LAMB recipe"),
     ("vicreg", "VICReg", "joint embedding · two span-masked views"),
     ("barlow_twins", "Barlow Twins", "joint embedding · two span-masked views"),
     ("naive_tjepa", "Naive T-JEPA (I-JEPA-style)", "visible context, mask-token queries, last layer, MSE"),

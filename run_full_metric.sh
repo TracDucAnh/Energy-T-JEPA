@@ -2,12 +2,13 @@
 # run_full_metric.sh
 # ─────────────────────────────────────────────────────────────────────────────
 # Full-metric study (see FULL_METRIC.md): every baseline and every T-JEPA variant on the budget of
-# the scale study — the same NUM_TRAIN_SENTENCES (1M) C4 sentences, 50 epochs, effective batch
+# the scale study — the same NUM_TRAIN_SENTENCES (default 30M) C4 sentences, 50 epochs, effective batch
 # 1024, seed 0, the benchmark (POS, NER, GLUE, SQuAD F1/EM) every 10 epochs — plus the masking
 # ratio 0.4 for the JEPA family.
 #
 #   baselines (their own recipes and masking, BASELINES.md)
 #     bert_mlm spanbert electra d2v bootbert vicreg barlow_twins
+#     (BootBERT with its original optimizer, LAMB: it collapses with the shared AdamW recipe)
 #   JEPA family, each at the default masking (span, 25%) and at 40% (suffix _m40)
 #     naive_tjepa          Naive T-JEPA (I-JEPA-style): visible context, mask-token queries, last layer, MSE
 #     mse_last             T-JEPA MSE, last-layer targets
@@ -15,26 +16,30 @@
 #     mse_topk             T-JEPA MSE, top-8 targets                      (ours)
 #     energy_topk          Energy T-JEPA, top-8 targets, K = 4, β = 1     (ours)
 #     energy_topk_K16b15   Energy T-JEPA, top-8 targets, K = 16, β = 1.5  (ours)
+#     energy_topk_K16b12   Energy T-JEPA, top-8 targets, K = 16, β = 1.2  (ours)
+#     energy_topk_K8b12    Energy T-JEPA, top-8 targets, K = 8,  β = 1.2  (ours)
+#   (energy_topk_K<n>b<digits>: any K and β, the digits read as d.ddd, e.g. b15 → 1.5, b12 → 1.2)
 #
 # Arms already finished in the scale study with EXACTLY the same configuration (model, loss, data,
-# optimizer, EMA, seed) are imported from $SOURCE_DIR (runs/scale_1M) instead of retrained:
+# optimizer, EMA, seed) are imported from $SOURCE_DIR (runs/scale_<N>, same corpus size) instead of retrained:
 # checkpoints, logs, centroid units, paired-test predictions (hard links, else copies).
 #
 #   bash run_full_metric.sh                     # GPU 0
 #   GPUS=0,1,2,3 bash run_full_metric.sh        # one worker per GPU, shared queue
 #   ANALYZE_ONLY=1 bash run_full_metric.sh      # report only
 #
-# Folders: checkpoints in $CKPT_DIR (runs/full_metric_1M), results in $RESULTS_DIR
-# (results/full_metric_1M: report.md, downstream_tables.md, fig_points_*.png, default_masking/
+# Folders: checkpoints in $CKPT_DIR (runs/full_metric_<N>, e.g. 30M), results in $RESULTS_DIR
+# (results/full_metric_<N>: report.md, downstream_tables.md, fig_points_*.png, default_masking/
 # — the scale-study report on the default-masking arms —, logs/<arm>/, run_info.txt).
 # ─────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 cd "$(dirname "$0")"
 
 STUDY=full_metric
-JEPA="naive_tjepa mse_last energy_last mse_topk energy_topk energy_topk_K16b15"
+JEPA="naive_tjepa mse_last energy_last mse_topk energy_topk energy_topk_K16b15 energy_topk_K16b12 energy_topk_K8b12"
 # longest arms first
-DEFAULT_ARMS="energy_topk_K16b15 energy_topk_K16b15_m40 energy_topk energy_topk_m40 energy_last energy_last_m40 \
+DEFAULT_ARMS="energy_topk_K16b15 energy_topk_K16b15_m40 energy_topk_K16b12 energy_topk_K16b12_m40 \
+energy_topk_K8b12 energy_topk_K8b12_m40 energy_topk energy_topk_m40 energy_last energy_last_m40 \
 bootbert vicreg barlow_twins electra naive_tjepa naive_tjepa_m40 mse_topk mse_topk_m40 mse_last mse_last_m40 spanbert d2v \
 bert_mlm"
 source study_lib.sh   # budget (NUM_TRAIN_SENTENCES, EPOCHS, BATCH_SIZE…), folders, work queue, run_study
@@ -42,17 +47,19 @@ source study_lib.sh   # budget (NUM_TRAIN_SENTENCES, EPOCHS, BATCH_SIZE…), fol
 SOURCE_DIR=${SOURCE_DIR:-runs/scale_$SCALE}   # finished scale run whose identical arms are imported
 MASK_HIGH=0.40
 
-# <scale arm>[_K16b15][_m40]: the scale-study arm, then K = 16 / β = 1.5, then 40% masking
+# <scale arm>[_K<n>b<digits>][_m40]: the scale-study arm, then K = n and β = d.ddd (energy_topk only),
+# then 40% masking
 arm_overrides() {
-  local arm=$1 extra=""
+  local arm=$1 extra="" digits
   if [[ $arm == *_m40 ]]; then
     arm=${arm%_m40}
     [[ " $JEPA " == *" $arm "* ]] || { echo "masking 0.4 is only for the JEPA family, not $arm" >&2; return 1; }
     extra+=" data.mask_ratio=$MASK_HIGH"
   fi
-  if [[ $arm == energy_topk_K16b15 ]]; then
+  if [[ $arm =~ ^energy_topk_K([0-9]+)b([0-9]+)$ ]]; then
+    digits=${BASH_REMATCH[2]}
+    extra="loss.num_samples=${BASH_REMATCH[1]} loss.beta=${digits:0:1}.${digits:1}$extra"
     arm=energy_topk
-    extra="loss.num_samples=16 loss.beta=1.5$extra"
   fi
   echo "$(scale_arm_overrides "$arm") $extra"
 }

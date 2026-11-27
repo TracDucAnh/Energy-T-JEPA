@@ -4,7 +4,8 @@
 # Scale study (see SCALE.md). Every arm: BERT-base backbone, the SAME
 # NUM_TRAIN_SENTENCES C4 sentences, EPOCHS epochs, effective batch BATCH_SIZE (gradient
 # accumulation chosen automatically if a full batch does not fit), the same optimizer and
-# schedule, seed 0, and the benchmark (POS, NER, GLUE, SQuAD) every EVAL_EVERY epochs.
+# schedule (except BootBERT: its original LAMB recipe, BASELINES.md), seed 0, and the benchmark
+# (POS, NER, GLUE, SQuAD) every EVAL_EVERY epochs. Default corpus: 30M sentences (study_lib.sh).
 #
 #   baselines (settings, papers and repos: BASELINES.md)
 #     MLM
@@ -15,7 +16,8 @@
 #                     detects replaced tokens; loss = MLM + 50 · BCE
 #     latent prediction
 #       d2v           data2vec (linear head, Smooth L1, top-10 FFN targets, BERT masking, EMA 0.999→0.9999)
-#       bootbert      BootBERT: masked autoencoder, EMA teacher's last layer (Smooth L1) + 0.1·MLM
+#       bootbert      BootBERT: masked autoencoder, EMA teacher's last layer (Smooth L1) + 0.1·MLM,
+#                     its original optimizer (LAMB lr 5e-3): it collapses with the shared AdamW recipe
 #     joint embedding (two independently span-masked views, mean-pooled; prior text work fine-tunes
 #     pretrained encoders, here they are trained from scratch)
 #       vicreg        VICReg (8192-8192-8192 expander, 25/25/1)
@@ -34,7 +36,7 @@
 # One command does everything: data → training of every arm → point clouds → downstream
 # tables → report. Two separate folders:
 #   $CKPT_DIR    runs/scale_<N>      checkpoints, training state, per-arm logs  (large)
-#   $RESULTS_DIR results/scale_<N>   fig_points_{tokens,sentences}.png, downstream_tables.md,
+#   $RESULTS_DIR results/scale_<N>   fig_points_{tokens,sentences}[_2x2].{png,pdf}, downstream_tables.md,
 #                                    report.md + its figures, logs/<arm>/, run_info.txt
 #
 # Parallelism: every GPU runs a worker that takes the next free arm from a shared queue
@@ -47,7 +49,7 @@
 #   NUM_NODES=2 NODE_RANK=1 GPUS=0,1,2,3 bash run_scale.sh   # machine B
 #   # …then copy every runs/scale_<N>/<arm>/ to one machine: ANALYZE_ONLY=1 bash run_scale.sh
 #
-#   NUM_TRAIN_SENTENCES=10000000 bash run_scale.sh  # 10M sentences, same for all arms → runs/scale_10M, results/scale_10M
+#   NUM_TRAIN_SENTENCES=1000000 bash run_scale.sh   # 1M sentences, same for all arms → runs/scale_1M, results/scale_1M
 #   ARMS="energy_topk mse_topk" bash run_scale.sh   # only some arms
 #   CKPT_DIR=/scratch/ckpt RESULTS_DIR=results/run1 bash run_scale.sh   # other folders
 # ─────────────────────────────────────────────────────────────────────────────

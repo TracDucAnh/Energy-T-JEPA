@@ -443,8 +443,13 @@ def section_centroid(all_arms, cunits, cunits0, epoch, number, out_dir) -> tuple
         if n in cunits:
             u, hi = cunits[n], _hi(cunits[n])
             m, lo_, hi_ = _boot_mean(u["centroid_gap"][hi])
+            status = collapse_status(all_arms[n]["diag"])[0] if n in all_arms else "n/a"
+            # a collapsed model outputs one vector for every input, so outputs, completions and their
+            # centroid coincide and the gap is 0 by construction: no evidence either way
+            verdict = ("undefined (complete collapse: outputs and targets are constant)"
+                       if status == "complete collapse" else _verdict(_sign(lo_, hi_)))
             L.append(f"- C1 ({all_arms[n]['label']}): MSE outputs are centroids on ambiguous positions "
-                     f"(centroid gap > 0): {m:+.3f} [{lo_:+.3f}, {hi_:+.3f}] → {_verdict(_sign(lo_, hi_))}")
+                     f"(centroid gap > 0): {m:+.3f} [{lo_:+.3f}, {hi_:+.3f}] → {verdict}")
     for tgt in ("top-8", "last layer"):
         if (tgt, "centroid_gap") in paired:
             m, lo_, hi_ = paired[tgt, "centroid_gap"]

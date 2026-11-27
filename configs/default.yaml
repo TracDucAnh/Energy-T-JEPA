@@ -91,6 +91,12 @@ optim:
   weight_decay: 0.01
   warmup_steps: 3500        # ~6% of 30 epochs × ~1950 steps (1M sentences, bs 512)
   grad_clip: 1.0
+  # Shared by every arm except BootBERT, which runs its original recipe (study_lib.sh, BASELINES.md)
+  name: adamw               # adamw | lamb (lamb.py, from ltgoslo/boot-bert)
+  eps: 1.0e-8
+  warmup_frac: null         # warmup as a fraction of the run; overrides warmup_steps when set
+  weight_decay_end: null    # cosine weight-decay schedule weight_decay → weight_decay_end when set
+  no_decay_embeddings: false  # also exclude parameters named *embedding* from weight decay
   bf16: true
 
 logging:
