@@ -52,6 +52,7 @@ compare_runs.py        so sánh các run khác nhau một setting (vd. K = 4 vs 
 paired_test.py         kiểm định McNemar (cặp, cùng tập test) giữa 2 backbone, nhiều head seed
 baselines.py           baseline BERT, SpanBERT, ELECTRA, BootBERT, VICReg, Barlow Twins trên cùng backbone BERT-base → BASELINES.md
 lamb.py                optimizer LAMB chép từ ltgoslo/boot-bert (chỉ BootBERT dùng, recipe gốc)
+divergence.py          quy tắc phân kỳ định trước: onset, epoch báo cáo (checkpoint cuối trước onset)
 centroid.py            tập probe (oracle MLM) và các chỉ số centroid degeneracy
 study_lib.sh           phần chung của các study: budget, thư mục, hàng đợi GPU, dữ liệu, bảng nhánh, lấy lại nhánh đã xong
 run_scale.sh           thí nghiệm scale: 12 nhánh cùng budget (NUM_TRAIN_SENTENCES mặc định 10M, 30 epoch, 128 token, batch 1024) → SCALE.md
@@ -61,6 +62,7 @@ analyze_full_metric.py báo cáo full-metric: bảng downstream, kiểm định 
 run_ablation.sh        ablation Energy T-JEPA (K = 8, 16, 32, …) cùng budget, nhập lại MSE/Energy K=4 từ scale → ABLATION.md
 analyze_ablation.py    báo cáo ablation: bảng downstream, kiểm định ghép cặp với K=4, chọn setting, cơ chế, chi phí
 collect_downstream.py  bảng markdown kết quả downstream ở epoch cuối: token (POS, NER), GLUE, QA (SQuAD)
+plot_small_scale.py    hình appendix 1M từ log (không cần GPU): động học downstream + collapse, centroid MSE vs Energy
 plot_point_clouds.py   point cloud 2×5 (token + câu): 7 baseline, Naive T-JEPA, T-JEPA MSE và Energy T-JEPA (ours)
 ```
 
@@ -122,8 +124,9 @@ Bộ benchmark (backbone đóng băng, head tuyến tính, 5 epoch):
 | `logs/train.jsonl` | mỗi 50 step: `loss`, `energy_score`, `attraction`, `pair`, `disp_ratio`, `pred_cos`, `target_std`, `grad_norm`, `lr`, `tau`, throughput; cùng `es_b1`, `es_b2`, `attraction_b1`, `pair_b1` (score ở β = 1 và 2, bất kể β train) để so sánh giữa các β |
 | `logs/diag.jsonl` | mỗi 1000 step (eval mode, 2048 câu val cố định): loss terms + collapse stats + `collapse_flag` |
 | `logs/val.jsonl` | cuối mỗi epoch: loss trên toàn bộ tập val (mask cố định) |
-| `logs/downstream.jsonl` | epoch 0 (random init), 10, 20, 30: train/test/chance acc từng task |
-| `backbone_epXXX.pt` | encoder dùng cho eval (EMA: target encoder) |
+| `logs/downstream.jsonl` | epoch 0 (random init), 10, 20, 30: train/test/chance acc từng task; thêm một dòng `prediverge: true` cho epoch trước phân kỳ nếu run phân kỳ |
+| `backbone_epXXX.pt` | encoder dùng cho eval (EMA: target encoder). Lưu mỗi epoch, nhưng chỉ giữ các epoch có eval, 2 epoch gần nhất và epoch trước phân kỳ |
+| `divergence.json` | chỉ có khi run phân kỳ (`divergence.py`): bước onset, lý do, epoch được báo cáo |
 | `last.pt` | checkpoint đầy đủ để `--resume` |
 
 ### Đọc các collapse diagnostics

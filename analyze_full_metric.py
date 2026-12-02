@@ -31,9 +31,10 @@ import numpy as np
 import torch
 
 from analyze_ablation import cmd_preds, final, fmt, load_arm, load_units, throughput
-from analyze_run import C1, C2, INK, MUTED, METRIC_NAMES, TASK_NAMES, small_multiples, style, tasks_in
-from analyze_scale import _boot_mean, _hi, centroid_path, contrast_rows, contrast_table
+from analyze_run import C1, C2, INK, MUTED, METRIC_NAMES, TASK_NAMES, finish, paper_grid, style, tasks_in
+from analyze_scale import RING_NOTE, _boot_mean, _hi, centroid_path, contrast_rows, contrast_table, diverged
 from collect_downstream import GLUE, QA, TOKEN, glue_avg, table
+from divergence import describe as describe_divergence, reported_epoch
 from downstream import unit_score
 from paired_test import holm
 
@@ -42,7 +43,7 @@ BASELINES = [  # (arm, name, group · configuration)
     ("bert_mlm", "BERT", "MLM"),
     ("spanbert", "SpanBERT", "MLM · span boundary objective"),
     ("electra", "ELECTRA", "replaced token detection"),
-    ("d2v", "data2vec", "latent prediction · top-10 FFN"),
+    ("d2v", "Data2vec", "latent prediction · top-10 FFN"),
     ("bootbert", "BootBERT", "latent prediction · EMA last layer + MLM · original LAMB recipe"),
     ("vicreg", "VICReg", "joint embedding"),
     ("barlow_twins", "Barlow Twins", "joint embedding"),
@@ -105,7 +106,7 @@ def downstream_tables(arms, names, epoch) -> list[str]:
     src = next((s for s in RANDOM_SOURCES if s in logs and any(r["epoch"] == 0 for r in logs[s])), None)
     rnd = next((r for r in logs[src] if r["epoch"] == 0), None) if src else None
     rows = [("Random initialization", "untrained BERT-base, epoch 0", 0 if rnd else None, rnd)]
-    rows += [(f"{describe(n)[0]} (`{n}`)", describe(n)[1], epoch if final(arms[n], epoch) else None, final(arms[n], epoch))
+    rows += [(f"{describe(n)[0]} (`{n}`)", describe(n)[1], (r := final(arms[n], epoch)) and r["epoch"], r)
              for n in names]
     chance = next((r for *_, r in rows[1:] if r), None)
     L = [f"Frozen backbone + linear head (head seed 0, as logged during training), epoch {epoch}. All scores ×100; "
@@ -171,7 +172,7 @@ def section_mechanism(run, names, epoch) -> list[str]:
          "| arm | model | configuration | centroid gap (hi) [95% CI] | ‖output‖/‖z*‖ (hi) | completions covered | "
          "target spread | Δ spread |", "|---|---|---|---|---:|---:|---:|---:|"]
     for n in names:
-        p, p0 = centroid_path(run, epoch, n), centroid_path(run, 0, n)
+        p, p0 = centroid_path(run, reported_epoch(run / n, epoch), n), centroid_path(run, 0, n)
         if not p.exists():
             continue
         u = torch.load(p, weights_only=False)["units"]
@@ -190,13 +191,15 @@ def section_mechanism(run, names, epoch) -> list[str]:
 
 
 def fig_masking(arms, units, epoch, out) -> bool:
-    """One panel per test set: each JEPA variant at 25% (●) and 40% (▲) masking."""
+    """One panel per test set: each JEPA variant at 25% (●) and 40% (▲) masking; hollow = reported at its
+    last checkpoint before divergence (divergence.py)."""
     variants = [(a, describe(a)[0] + (f"\n{SETTINGS[a]}" if a in SETTINGS else "")) for a, *_ in JEPA
                 if a in arms and a + M40 in arms]
     if not variants:
         return False
     tests = tasks_in(final(arms[variants[0][0]], epoch) or {})
-    fig, axes = small_multiples(len(tests), ncols=5, w=3.6, h=3.0)
+    ncols = 4
+    fig, axes = paper_grid(len(tests), ncols, aspect=0.7, extra=1.3)
     x = np.arange(len(variants))
 
     def val(n, t):
@@ -205,21 +208,21 @@ def fig_masking(arms, units, epoch, out) -> bool:
         v = (final(arms[n], epoch) or {}).get("squad/test_em" if t == "squad_em" else f"{t}/test_score")
         return 100 * v if v is not None else math.nan
 
-    for ax, t in zip(axes, tests):
+    for i_ax, (ax, t) in enumerate(zip(axes, tests)):
         style(ax, f"{TASK_NAMES[t]} · {METRIC_NAMES[t]}", xlabel="")
         lo = [val(a, t) for a, _ in variants]
         hi = [val(a + M40, t) for a, _ in variants]
         for i in x:
-            ax.plot([i, i], [lo[i], hi[i]], color=MUTED, lw=1, zorder=1)
-        ax.scatter(x, lo, color=C1, marker="o", s=28, zorder=2)
-        ax.scatter(x, hi, color=C2, marker="^", s=34, zorder=2)
-        ax.set_xticks(x, [lab for _, lab in variants], rotation=60, ha="right", fontsize=7)
-    handles = [plt.Line2D([], [], ls="", marker="o", color=C1, label="masking 25% (default)"),
-               plt.Line2D([], [], ls="", marker="^", color=C2, label="masking 40%")]
-    fig.legend(handles=handles, loc="upper center", ncol=2, frameon=False, fontsize=10, labelcolor=INK)
-    fig.tight_layout(rect=(0, 0, 1, 0.96))
-    fig.savefig(out, dpi=140, facecolor="white")
-    plt.close(fig)
+            ax.plot([i, i], [lo[i], hi[i]], color=MUTED, lw=0.8, zorder=1)
+        for ys, suffix, c, m, s, lab in ((lo, "", C1, "o", 12, "masking 25% (default)"),
+                                         (hi, M40, C2, "^", 16, "masking 40%")):
+            dv = [diverged(arms[a + suffix], epoch) for a, _ in variants]
+            ax.scatter(x, ys, marker=m, s=[3 * s if f else s for f in dv], linewidths=1.0, zorder=2,
+                       facecolors=["none" if f else c for f in dv], edgecolors=c, label=lab)
+        # the x axis is the same in every panel: variant names only where no panel sits below
+        ax.set_xticks(x, [lab for _, lab in variants] if i_ax + ncols >= len(tests) else [], rotation=90)
+    dv_any = any(diverged(arms[a + s], epoch) for a, _ in variants for s in ("", M40))
+    finish(fig, out, legend_from=axes[0], note=RING_NOTE.split(";")[0] if dv_any else None)
     return True
 
 
@@ -239,6 +242,11 @@ def cmd_report(args):
     L = ["# Full-metric study — report", "",
          f"Arms: {', '.join(f'`{n}`' for n in names)}. Epoch {args.epoch}."
          + (f" Not found (not trained yet?): {', '.join(missing)}." if missing else ""), ""]
+    diverged = [line for n in names if (line := describe_divergence(n, arms[n]["div"], args.epoch))]
+    if diverged:
+        L += ["Diverged runs (divergence.py, rule fixed in advance): each is reported at its last end-of-epoch "
+              "checkpoint before the onset of divergence, in every table, paired test and centroid metric. "
+              + " ".join(diverged), ""]
     L += section_setup(arms, names)
     L += ["## 2. Downstream", ""] + tables
     L += summary

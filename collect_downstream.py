@@ -6,6 +6,7 @@
 #   2. GLUE benchmark   CoLA (MCC) · SST-2 (acc) · MRPC (F1 / acc) · STS-B (Spearman) · QQP (F1 / acc)
 #                       · MNLI-m / -mm (acc) · QNLI (acc) · RTE (acc) · average
 #   3. QA benchmark     SQuAD v1.1 dev (F1 / exact match)
+# An arm that diverged (divergence.py) is shown at its last checkpoint before the onset.
 # "Random initialization" is the epoch-0 evaluation (eval.at_start) of the untrained backbone,
 # the shared starting point of the T-JEPA arms. All scores ×100; best trained model in bold.
 #
@@ -20,13 +21,15 @@ import json
 import math
 from pathlib import Path
 
+from divergence import describe as describe_divergence, load as load_divergence, record_at
+
 RANDOM = "random"
 MODELS = [  # (arm, full name, configuration), by group: MLM · latent prediction · joint embedding · ours
     (RANDOM, "Random initialization", "untrained BERT-base, epoch 0"),
     ("bert_mlm", "BERT", "MLM · masked language modeling"),
     ("spanbert", "SpanBERT", "MLM · span masking + span boundary objective"),
     ("electra", "ELECTRA", "replaced token detection · 1/3-width generator"),
-    ("d2v", "data2vec", "latent prediction · top-10 FFN targets, Smooth L1"),
+    ("d2v", "Data2vec", "latent prediction · top-10 FFN targets, Smooth L1"),
     ("bootbert", "BootBERT", "latent prediction · EMA teacher's last layer + 0.1 MLM · original LAMB recipe"),
     ("vicreg", "VICReg", "joint embedding · two span-masked views"),
     ("barlow_twins", "Barlow Twins", "joint embedding · two span-masked views"),
@@ -82,9 +85,11 @@ def collect(run: Path, epoch: int | None):
             if src:
                 notes.append(f"Random initialization: epoch-0 evaluation logged by `{src}`.")
             continue
-        recs = logs[arm]
-        rec = next((r for r in reversed(recs) if r["epoch"] == final), None)
-        if rec is None and recs:
+        recs, div = logs[arm], load_divergence(run / arm)
+        rec = record_at(recs, div, final)
+        if div and rec is not None and rec["epoch"] != final:
+            notes.append(describe_divergence(arm, div, final))
+        elif rec is None and recs:
             rec = recs[-1]
             notes.append(f"{name} ({cfg}): no epoch-{final} evaluation, its last one (epoch {rec['epoch']}) is shown.")
         elif rec is None:

@@ -14,6 +14,7 @@ import argparse
 import json
 import math
 import os
+import textwrap
 from pathlib import Path
 
 import matplotlib
@@ -41,6 +42,11 @@ plt.rcParams.update({
     "font.family": [f for f in ("Times New Roman", "Times", "Nimbus Roman", "Liberation Serif", "STIXGeneral",
                                 "DejaVu Serif") if f in _installed] or ["serif"],
     "mathtext.fontset": "stix",
+    # text sizes in pt as printed: the paper figures (analyze_scale / _full_metric / _ablation) are drawn at
+    # their printed size (TEXT_W, COL_W), so these are the sizes on the page (ICML captions are 9 pt)
+    "font.size": 8, "axes.titlesize": 8.5, "axes.labelsize": 8, "xtick.labelsize": 7.5, "ytick.labelsize": 7.5,
+    "legend.fontsize": 7.5, "figure.titlesize": 9,
+    "pdf.fonttype": 42, "ps.fonttype": 42,           # embed TrueType, not Type 3 (conference PDF checks)
 })
 if "Times New Roman" not in _installed:
     print("analyze_run: Times New Roman is not installed, figures fall back to "
@@ -83,6 +89,55 @@ def ci95_score(rec: dict, t: str) -> float | None:
     return 1.96 * math.sqrt(max(s * (1 - s), 0) / n)
 
 
+# ── paper figures: drawn at the printed width (ICML: text 6.75 in, column 3.25 in) ─────────────
+TEXT_W, COL_W = 6.75, 3.25
+LW, MS = 1.2, 3          # line width and marker size at print size
+
+
+def paper_grid(n: int, ncols: int, width: float = TEXT_W, aspect: float = 0.75, extra: float = 0.0):
+    """n panels, `ncols` per row, at the printed `width` (in); `aspect` = row height / panel width;
+    `extra` = inches added for a figure title, legend or note."""
+    nrows = math.ceil(n / ncols)
+    fig, axes = plt.subplots(nrows, ncols, figsize=(width, nrows * width / ncols * aspect + extra), squeeze=False)
+    for ax in axes.ravel()[n:]:
+        ax.axis("off")
+    return fig, axes.ravel()[:n]
+
+
+def wrap(text: str, width_in: float, size: float) -> str:
+    """Wrap `text` to `width_in` inches at `size` pt (Times: ≈ 0.45 em per character)."""
+    return textwrap.fill(text, max(12, int(width_in * 72 / (0.45 * size))))
+
+
+def suptitle(fig, text):
+    size = plt.rcParams["figure.titlesize"]
+    fig.suptitle(wrap(text, fig.get_figwidth() - 0.2, size), fontsize=size, color=INK, x=0.01, ha="left")
+
+
+def finish(fig, out, legend_from=None, note=None):
+    """Figure legend (the handles of `legend_from`) and a note under the panels, tight layout, then
+    <out> as PNG (300 dpi) and a vector PDF next to it."""
+    H, W, pt = fig.get_figheight(), fig.get_figwidth(), 1 / 72
+    bottom = 0.04 / H
+    if note:
+        fs = plt.rcParams["legend.fontsize"] - 0.5
+        fig.text(0.99, bottom, note, ha="right", va="bottom", fontsize=fs, color=MUTED)
+        bottom += 1.5 * fs * pt / H
+    if legend_from is not None:
+        handles, labels = legend_from.get_legend_handles_labels()
+        if handles:
+            fs = plt.rcParams["legend.fontsize"]
+            col_w = max(map(len, labels)) * 0.48 * fs * pt + 0.45
+            ncol = max(1, min(len(labels), int((W - 0.2) / col_w)))
+            fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, bottom), ncol=ncol,
+                       frameon=False, labelcolor=INK, columnspacing=1.2, handlelength=2.2)
+            bottom += (math.ceil(len(labels) / ncol) * 1.55 * fs * pt + 0.04) / H
+    fig.tight_layout(rect=(0, bottom, 1, 1), pad=0.5, h_pad=0.6, w_pad=0.6)
+    fig.savefig(out, dpi=300, facecolor="white")
+    fig.savefig(Path(out).with_suffix(".pdf"), facecolor="white")
+    plt.close(fig)
+
+
 def small_multiples(n: int, ncols: int = 4, w: float = 4.0, h: float = 3.2):
     nrows = math.ceil(n / ncols)
     fig, axes = plt.subplots(nrows, ncols, figsize=(w * ncols, h * nrows), squeeze=False)
@@ -109,14 +164,18 @@ def smooth(ys, alpha=0.1):
 
 
 def style(ax, title, xlabel="pretraining epoch", ylabel=None, warmup=None):
-    ax.set_title(title, fontsize=10, color=INK, loc="left")
-    ax.set_xlabel(xlabel, fontsize=8, color=MUTED)
+    """Panel title (wrapped to the panel width), labels, grid; sizes from rcParams (printed pt)."""
+    spec = ax.get_subplotspec()                      # the panel's share of the figure, less its tick labels
+    ncols = spec.get_gridspec().ncols if spec else 1
+    width = ax.figure.get_figwidth() / ncols - 0.35
+    ax.set_title(wrap(title, width, plt.rcParams["axes.titlesize"]), color=INK, loc="left")
+    ax.set_xlabel(xlabel, color=MUTED)
     if ylabel:
-        ax.set_ylabel(ylabel, fontsize=8, color=MUTED)
+        ax.set_ylabel(ylabel, color=MUTED)
     if warmup:
         ax.axvspan(0, warmup, color=SHADE, zorder=0, lw=0)
     ax.grid(True, color=GRID, linewidth=0.6)
-    ax.tick_params(colors=MUTED, labelsize=8)
+    ax.tick_params(colors=MUTED)
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
     for side in ("left", "bottom"):
@@ -124,7 +183,7 @@ def style(ax, title, xlabel="pretraining epoch", ylabel=None, warmup=None):
 
 
 def legend(ax, **kw):
-    ax.legend(fontsize=7.5, frameon=False, labelcolor=INK, **kw)
+    ax.legend(frameon=False, labelcolor=INK, **kw)
 
 
 def end_label(ax, x, y, text, dy=0):

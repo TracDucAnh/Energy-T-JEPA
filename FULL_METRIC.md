@@ -41,6 +41,31 @@ rm -f runs/full_metric_1M/units_ep*_bootbert.pt
 
 Lớp kiểm tra này áp dụng cho mọi nhánh: thư mục nào được train với config khác config hiện tại thì không bao giờ được dùng lại hay train tiếp.
 
+### Run phân kỳ: báo cáo checkpoint cuối cùng trước khi phân kỳ
+
+Mọi nhánh dùng chung một optimizer, kể cả khi nhánh đó phân kỳ giữa chừng. Ở 10M × 30 epoch, VICReg, Barlow Twins và `energy_topk_m40` train khoẻ vài epoch, rồi grad norm nổ, loss **tăng** và embedding collapse. Đây là phân kỳ tối ưu, không phải objective hút về nghiệm tầm thường.
+
+Quy tắc trong `divergence.py` được **định trước và giống nhau cho mọi nhánh**. Onset là thời điểm sớm hơn trong hai sự kiện sau:
+- **Grad nổ có làm hỏng biểu diễn.** Có ít nhất 5 trong 20 lần log grad norm vượt 10 lần median (median của 200 lần log gần nhất không phải spike), **và** trong vòng 5k bước, effective rank của sentence embedding (diag) giảm hơn 30% so với trước chuỗi spike. Onset là spike đầu tiên của chuỗi. Chuỗi spike nào mà run tự hồi phục (rank không giảm) thì bị bỏ qua.
+- **Embedding collapse.** Cosine giữa các sentence embedding (diag) lên ≥ 0,95 **sau khi** đã từng < 0,5. Encoder chưa train có cosine khoảng 0,95, nên run nào collapse ngay từ đầu (Naive T-JEPA, BootBERT với optimizer chung) không bị tính là "phân kỳ" mà là collapse, và vẫn báo cáo ở epoch cuối.
+
+Nhánh phân kỳ được báo cáo ở **epoch cuối cùng kết thúc trước onset**, trong mọi bảng, paired test và chỉ số centroid. Báo cáo ghi rõ bước onset, lý do, và epoch được dùng trên tổng số epoch. Khi chạy:
+- `pretrain.py` lưu `backbone_epXXX.pt` và `centroid_epXXX.pt` **mỗi epoch**. Nó chỉ giữ các epoch có eval, 2 epoch gần nhất (`logging.keep_backbones`) và epoch trước phân kỳ; khi đang nghi ngờ phân kỳ thì giữ tất cả. Mỗi nhánh tốn thêm khoảng 1 GB đĩa.
+- Khi phân kỳ được xác nhận, script ghi `<arm>/divergence.json` rồi eval ngay checkpoint trước phân kỳ, ghi vào `logs/downstream.jsonl` với `prediverge: true`. Training vẫn chạy tiếp tới hết. Nếu muốn dừng để tiết kiệm GPU thì thêm `EXTRA="logging.stop_on_divergence=true"`; nhánh dừng như vậy vẫn được tính là xong.
+- Trên mọi hình (`fig_*` của `analyze_scale.py`, `fig_masking.png`, `fig_ablation_*.png`), đường cong của nhánh phân kỳ có nét liền tới onset (đánh dấu bằng đường chấm đứng) và **mờ đi** sau onset. Điểm được báo cáo là **marker rỗng, lớn hơn**: vòng tròn quanh điểm trên đường downstream và panel Δ, tam giác hoặc chấm rỗng ở `fig_masking`, cột rỗng ở `fig_centroid_ambiguity`. Chú thích nhỏ ở góc hình chỉ xuất hiện khi có nhánh phân kỳ.
+- Kiểm tra log có sẵn (không cần GPU): `python divergence.py runs/full_metric_10M/*`. Thêm `--write` để ghi `divergence.json`; khi đó phân tích sẽ dùng epoch trước phân kỳ, **nếu** checkpoint của epoch đó tồn tại.
+
+Các run 10M đã sập trước khi có cơ chế này chỉ còn checkpoint của epoch có eval, nên phải chạy lại (VICReg và Barlow Twins với cấu hình gốc, projector 8192):
+
+| Run | Onset | Epoch báo cáo |
+|---|---|---:|
+| VICReg (8192) | bước 111.400 | 11 |
+| Barlow Twins (8192) | bước 69.450 | 7 |
+| VICReg (2048, std 15) | bước 89.400 | 9 |
+| Barlow Twins (2048) | bước 92.100 | 9 |
+
+Thu nhỏ projector xuống 2048 không ngăn được phân kỳ, và lệch khỏi recipe gốc, nên không dùng.
+
 ## 2. Chạy
 
 ```bash
@@ -109,7 +134,7 @@ Nếu đã có run 1M × 50 epoch, chỉ cần thêm 5 nhánh (`bootbert` và 4 
 ```
 runs/full_metric_<N>/               CHECKPOINT (nặng, gitignore)
 ├── <arm>/                          config.yaml, train.log, backbone_ep*.pt, centroid_ep*.pt, logs/*.jsonl
-│                                   (nhánh lấy lại có file IMPORTED)
+│                                   (nhánh lấy lại có file IMPORTED; nhánh phân kỳ có divergence.json)
 └── units_ep<EPOCHS>_<arm>.pt       dự đoán 5 head seed cho kiểm định ghép cặp (vd. units_ep030_…)
 
 results/full_metric_<N>/            KẾT QUẢ

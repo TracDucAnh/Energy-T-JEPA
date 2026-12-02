@@ -15,6 +15,8 @@
 #   fig_centroid.png            centroid-degeneracy metrics over training + encoder-level merging
 #   fig_centroid_ambiguity.png  the same metrics at the end, low vs high ambiguity
 #   fig_vs_baselines_*.png      Energy T-JEPA vs every baseline and the I-JEPA-style T-JEPA MSE
+#                               (_training, _downstream, _delta: Δ per test set)
+# Every figure is drawn at the printed width (analyze_run.TEXT_W), with a vector .pdf next to the .png.
 #   report.md                   end-of-training summary, benchmark, paired contrasts, interaction,
 #                               centroid mechanism (with pre-registered criteria), baselines
 # ─────────────────────────────────────────────────────────────────────────────
@@ -33,8 +35,9 @@ import numpy as np
 import torch
 import yaml
 
-from analyze_run import (C1, C2, C3, C4, INK, MUTED, NOISE_ES, METRIC_NAMES, TASK_NAMES, chance, ci95_score, col,
-                         legend, read_jsonl, score, small_multiples, style, tasks_in)
+from analyze_run import (C1, C2, C3, C4, INK, LW, MS, MUTED, NOISE_ES, METRIC_NAMES, TASK_NAMES, TEXT_W, chance,
+                         ci95_score, col, finish, legend, paper_grid, read_jsonl, score, style, suptitle, tasks_in)
+from divergence import arm_epoch, load as load_divergence, record_at, reported_epoch
 from downstream import unit_score
 from paired_test import holm, n_units, paired_bootstrap, paired_compare, with_squad_em
 
@@ -50,7 +53,7 @@ BASELINES = {
     "bert_mlm":     ("BERT (MLM)",    "mlm",    "mlm"),
     "spanbert":     ("SpanBERT",      "mlm",    "span_mlm"),
     "electra":      ("ELECTRA",       "mlm",    "rtd"),
-    "d2v":          ("data2vec",      "latent", "data2vec_ffn"),
+    "d2v":          ("Data2vec",      "latent", "data2vec_ffn"),
     "bootbert":     ("BootBERT",      "latent", "boot"),
     "vicreg":       ("VICReg",        "joint",  "vicreg"),
     "barlow_twins": ("Barlow Twins",  "joint",  "barlow"),
@@ -65,7 +68,7 @@ COMPARISONS = {
         "Energy T-JEPA vs the baselines",
         "Every baseline uses the same BERT-base backbone, sentences, epochs, effective batch, optimizer and "
         "schedule (settings: BASELINES.md). MLM: BERT (15% tokens, 80/10/10), SpanBERT (whole-word geometric "
-        "spans + span boundary objective), ELECTRA (replaced token detection, 1/3-width generator). Latent prediction: data2vec (linear head, Smooth L1, top-10 FFN "
+        "spans + span boundary objective), ELECTRA (replaced token detection, 1/3-width generator). Latent prediction: Data2vec (linear head, Smooth L1, top-10 FFN "
         "targets), BootBERT (masked autoencoder regressing an EMA teacher's last layer + 0.1·MLM). Joint "
         "embedding: VICReg and Barlow Twins on two independently span-masked views. Naive T-JEPA (I-JEPA-style): "
         "the context encoder never sees the target span, a mask token + position queries the predictor, "
@@ -100,14 +103,19 @@ def load_arm(grid: Path, name: str) -> dict | None:
         return None
     read = lambda f: read_jsonl(logs / f) if (logs / f).exists() else []
     label, obj, tgt = ALL_ARMS[name]
+    down = read("downstream.jsonl")
     return dict(name=name, label=label, objective=obj, target=tgt,
                 color=OBJ_COLOR[obj], ls=TARGET_LS[tgt], marker=TARGET_MARKER[tgt],
-                train=read("train.jsonl"), val=read("val.jsonl"),
-                diag=read("diag.jsonl"), down=read("downstream.jsonl"))
+                train=read("train.jsonl"), val=read("val.jsonl"), diag=read("diag.jsonl"),
+                down=[r for r in down if not r.get("prediverge")],   # training-time evals
+                down_all=sorted(down, key=lambda r: r["epoch"]),     # + the pre-divergence eval (curves, reports)
+                div=load_divergence(grid / name))
 
 
 def last_epoch(arms: dict) -> int | None:
-    ends = [max((d["epoch"] for d in a["down"]), default=None) for a in arms.values()]
+    """Last epoch evaluated by every arm (arms stopped at a divergence do not count)."""
+    ends = [max((d["epoch"] for d in a["down"]), default=None) for a in arms.values()
+            if not (a.get("div") or {}).get("stopped")]
     return None if not ends or None in ends else min(ends)
 
 
@@ -124,8 +132,9 @@ def cmd_preds(args):
     grid = Path(args.run_dir)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     for name in ALL_ARMS:
-        ckpt = grid / name / f"backbone_ep{args.epoch:03d}.pt"
-        out = units_path(grid, args.epoch, name)
+        ep = reported_epoch(grid / name, args.epoch)          # pre-divergence epoch if it diverged
+        ckpt = grid / name / f"backbone_ep{ep:03d}.pt"
+        out = units_path(grid, ep, name)
         if out.exists():
             print(f"[{name}] per-unit outcomes already at {out}")
             continue
@@ -135,7 +144,7 @@ def cmd_preds(args):
         cfg = yaml.safe_load(open(grid / name / "config.yaml"))      # the arm's own eval protocol
         tok = BertTokenizerFast.from_pretrained(cfg["data"]["tokenizer"])
         units = predictions(str(ckpt), tok, cfg["eval"], args.head_seeds, device)
-        torch.save(dict(units=units, epoch=args.epoch), out)
+        torch.save(dict(units=units, epoch=ep), out)
         print(f"[{name}] saved {out}")
 
 
@@ -163,63 +172,91 @@ def fmt(x, nd=4):
 
 
 def rec_at(arm, ep):
-    return next((d for d in arm["down"] if d["epoch"] == ep), None)
+    """The arm's record at epoch `ep`, or at its pre-divergence epoch if it diverged earlier (divergence.py)."""
+    return record_at(arm.get("down_all", arm["down"]), arm.get("div"), ep)
+
+
+# ── diverged runs in figures: solid up to the onset, faded after it (dotted line = onset),
+#    hollow ring = the point reported, i.e. the last checkpoint before the onset ───────────
+
+FADE = 0.3
+FADE_NOTE = "faded = after the divergence onset (dotted line)"
+RING_NOTE = "hollow = last checkpoint before divergence (reported); " + FADE_NOTE
+
+
+def diverged(arm, ep) -> bool:
+    """True if the arm is reported at its pre-divergence checkpoint instead of epoch `ep`."""
+    return arm_epoch(arm.get("div"), ep) != ep
+
+
+def ring(ax, x, y, color, marker="o", s=45):
+    ax.scatter(x, y, s=s, marker=marker, facecolors="none", edgecolors=color, linewidths=1.0, zorder=4)
+
+
+def divergence_note(arms, text=RING_NOTE):
+    """The figure note on how diverged runs are drawn, only when some arm diverged."""
+    return text if any(a.get("div") for a in arms) else None
+
+
+def draw_curve(ax, arm, x, y, markers=False):
+    """One arm's curve; after a divergence onset the rest is faded and the onset is marked."""
+    kw = dict(color=arm["color"], lw=LW, marker=arm["marker"] if markers else None, ms=MS)
+    on = (arm.get("div") or {}).get("onset_epoch")
+    k = len(x) if on is None else next((i for i, v in enumerate(x) if v > on), len(x))
+    ax.plot(x[:k], y[:k], arm["ls"], label=arm["label"], **kw)
+    if k < len(x):
+        ax.plot(x[max(k - 1, 0):], y[max(k - 1, 0):], arm["ls"], alpha=FADE, **kw)
+        ax.axvline(on, color=arm["color"], ls=":", lw=0.8, alpha=0.7)
 
 
 def plot_lines(ax, arms, source, key, title, markers=False):
     for a in arms.values():
         x, y = col(a[source], key)
         if x:
-            ax.plot(x, y, a["ls"], color=a["color"], lw=1.8, marker=a["marker"] if markers else None, ms=4,
-                    label=a["label"])
+            draw_curve(ax, a, x, y, markers)
     style(ax, title)
 
 
 def fig_training(arms, out):
-    fig, axes = plt.subplots(2, 3, figsize=(15, 7.6))
-    a = axes.ravel()
+    fig, a = paper_grid(6, 3, extra=0.9)
     plot_lines(a[0], arms, "val", "val/es_b1", "Val energy score at β = 1 (point predictor: E‖ŷ − z‖)", markers=True)
-    a[0].axhline(NOISE_ES, color=MUTED, ls=":", lw=1)
-    legend(a[0], loc="lower right")
+    a[0].axhline(NOISE_ES, color=MUTED, ls=":", lw=0.8)
     plot_lines(a[1], arms, "val", "val/es_b2", "Val squared error of the mean prediction ‖μ − z‖²/D", markers=True)
     plot_lines(a[2], arms, "val", "val/disp_b1", "Val dispersion ratio (1 = calibrated, 0 = point predictor)",
                markers=True)
-    a[2].axhline(1.0, color=MUTED, ls=":", lw=1)
+    a[2].axhline(1.0, color=MUTED, ls=":", lw=0.8)
     plot_lines(a[3], arms, "diag", "target_tok/norm_rank", "Normalized effective rank — target tokens")
     plot_lines(a[4], arms, "diag", "backbone_sent/pr", "Participation ratio — sentences (downstream features)")
     plot_lines(a[5], arms, "diag", "backbone_sent/cos", "Mean pairwise cosine — sentences (→1 = collapse)")
     a[5].set_ylim(0, 1.02)
-    fig.suptitle("Objective × target grid — color: objective (blue = energy score, orange = point MSE); "
-                 "line/marker: target (solid ● = top-8, dashed ■ = last layer)", fontsize=11, color=INK, x=0.01, ha="left")
-    fig.tight_layout()
-    fig.savefig(out, dpi=140, facecolor="white")
-    plt.close(fig)
+    suptitle(fig, "Objective × target grid — color: objective (blue = energy score, orange = point MSE); "
+                  "line/marker: target (solid ● = top-8, dashed ■ = last layer)")
+    finish(fig, out, legend_from=a[0], note=divergence_note(arms.values(), FADE_NOTE))
 
 
-def fig_scores(arms, tasks, title, out, extra=None):
-    """Small multiples: each test set's primary metric over pretraining; `extra` = (fn(ax), label) for one more panel."""
-    fig, axes = small_multiples(len(tasks) + (1 if extra else 0))
+def fig_scores(arms, tasks, title, out):
+    """Small multiples: each test set's primary metric over pretraining (hollow ring: reported pre-divergence point)."""
+    fig, axes = paper_grid(len(tasks), 5, aspect=0.85, extra=1.1)
     for ax, t in zip(axes, tasks):
         for a in arms.values():
-            recs = [d for d in a["down"] if score(d, t) is not None]
-            ax.plot([d["epoch"] for d in recs], [score(d, t) for d in recs], a["ls"], color=a["color"], lw=1.8,
-                    marker=a["marker"], ms=4, label=a["label"])
+            recs = [d for d in a["down_all"] if score(d, t) is not None]
+            draw_curve(ax, a, [d["epoch"] for d in recs], [score(d, t) for d in recs], markers=True)
+            rep = (a.get("div") or {}).get("report_epoch")
+            pt = next((d for d in recs if d["epoch"] == rep), None) if rep else None
+            if pt:
+                ring(ax, pt["epoch"], score(pt, t), a["color"])
         c = next((chance(d, t) for a in arms.values() for d in a["down"] if chance(d, t) is not None), None)
         if c is not None:
-            ax.axhline(c, color=MUTED, ls=":", lw=1)
-        style(ax, f"{TASK_NAMES[t]} — {METRIC_NAMES[t]}")
-    legend(axes[0], loc="lower right")
-    if extra:
-        extra(axes[-1])
-    fig.suptitle(title, fontsize=12, color=INK, x=0.01, ha="left")
-    fig.tight_layout()
-    fig.savefig(out, dpi=140, facecolor="white")
-    plt.close(fig)
+            ax.axhline(c, color=MUTED, ls=":", lw=0.8)
+        style(ax, f"{TASK_NAMES[t]} — {METRIC_NAMES[t]}", xlabel="epoch")
+    suptitle(fig, title)
+    finish(fig, out, legend_from=axes[0], note=divergence_note(arms.values()))
 
 
 def fig_interaction(arms, tasks, ep, out):
     """Small multiples of the 2×2 interaction plot at the last epoch: x = target, one line per objective."""
-    fig, axes = small_multiples(len(tasks))
+    fig, axes = paper_grid(len(tasks), 5, aspect=0.85, extra=0.7)
+    ringed = False
     for ax, t in zip(axes, tasks):
         for obj in ("energy", "mse"):
             pts = []
@@ -227,21 +264,21 @@ def fig_interaction(arms, tasks, ep, out):
                 arm = next((a for a in arms.values() if a["objective"] == obj and a["target"] == tgt), None)
                 rec = rec_at(arm, ep) if arm else None
                 if rec and score(rec, t) is not None:
-                    pts.append((k, score(rec, t), ci95_score(rec, t) or 0))
+                    pts.append((k, score(rec, t), ci95_score(rec, t) or 0, diverged(arm, ep)))
             if pts:
                 off = -0.04 if obj == "energy" else 0.04
                 ax.errorbar([p[0] + off for p in pts], [p[1] for p in pts], yerr=[p[2] for p in pts], fmt="o-",
-                            color=OBJ_COLOR[obj], lw=1.8, ms=6, capsize=3,
+                            color=OBJ_COLOR[obj], lw=LW, ms=MS + 1, capsize=2,
                             label="energy score" if obj == "energy" else "point MSE")
+                for p in pts:
+                    if p[3]:
+                        ring(ax, p[0] + off, p[1], OBJ_COLOR[obj])
+                        ringed = True
         ax.set_xticks([0, 1], [TARGET_NAME["data2vec"], TARGET_NAME["last_layer"]])
         ax.set_xlim(-0.4, 1.4)
         style(ax, f"{TASK_NAMES[t]} — {METRIC_NAMES[t]}", xlabel="target")
-    legend(axes[0], loc="best")
-    fig.suptitle(f"Objective × target at epoch {ep} (parallel lines = no interaction; bars = 95% CI for accuracy)",
-                 fontsize=12, color=INK, x=0.01, ha="left")
-    fig.tight_layout()
-    fig.savefig(out, dpi=140, facecolor="white")
-    plt.close(fig)
+    suptitle(fig, f"Objective × target at epoch {ep} (parallel lines = no interaction; bars = 95% CI for accuracy)")
+    finish(fig, out, legend_from=axes[0], note=RING_NOTE.split(";")[0] if ringed else None)
 
 
 def interaction_bootstrap(u: dict, n_boot=2000, seed=0):
@@ -309,51 +346,48 @@ def _hi(units):
 
 def fig_centroid(arms, out):
     """Centroid-degeneracy metrics over training (ambiguous half of the probes) + encoder-level merging."""
-    fig, axes = plt.subplots(2, 3, figsize=(15, 7.6))
-    a = axes.ravel()
+    fig, a = paper_grid(6, 3, extra=0.9)
     pred = {n: x for n, x in arms.items() if n in PREDICTIVE}
     plot_lines(a[0], pred, "diag", "cd/centroid_gap_hi", "Centroid gap, ambiguous positions (> 0 = centroid)")
-    a[0].axhline(0, color=MUTED, lw=1)
-    legend(a[0], loc="best")
+    a[0].axhline(0, color=MUTED, lw=0.8)
     plot_lines(a[1], pred, "diag", "cd/offmanifold_hi", "Distance to nearest plausible completion (ambiguous)")
     plot_lines(a[2], pred, "diag", "cd/sample_norm_hi", "‖output‖ / ‖target‖, ambiguous (< 1 = shrunk)")
-    a[2].axhline(1.0, color=MUTED, ls=":", lw=1)
+    a[2].axhline(1.0, color=MUTED, ls=":", lw=0.8)
     plot_lines(a[3], pred, "diag", "cd/n_modes_hi", "Plausible completions covered by the K outputs")
     plot_lines(a[4], pred, "diag", "cd/tgt_alt_spread_rel",
                "Spread of plausible completions — target space (↓ = merging)")
     plot_lines(a[5], arms, "diag", "cd/bb_alt_spread_rel",
                "Spread of plausible completions — backbone, all models (↓ = merging)")
-    legend(a[5], loc="best")
-    fig.suptitle("Centroid degeneracy over training — fixed probe set, one word masked, plausible completions "
-                 "from an oracle MLM", fontsize=11, color=INK, x=0.01, ha="left")
-    fig.tight_layout()
-    fig.savefig(out, dpi=140, facecolor="white")
-    plt.close(fig)
+    suptitle(fig, "Centroid degeneracy over training — fixed probe set, one word masked, plausible completions "
+                  "from an oracle MLM")
+    finish(fig, out, legend_from=a[5], note=divergence_note(arms.values(), FADE_NOTE))
 
 
-def fig_centroid_ambiguity(arms, cunits, out):
-    """End of training: each metric on the less vs more ambiguous half of the probes (bars = 95% CI)."""
+def fig_centroid_ambiguity(arms, cunits, epoch, out):
+    """End of training: each metric on the less vs more ambiguous half of the probes (bars = 95% CI);
+    hollow bars = measured at the last checkpoint before divergence."""
     names = [n for n in PREDICTIVE if n in cunits]
     keys = [("centroid_gap", "Centroid gap (> 0 = centroid)"), ("offmanifold", "Distance to nearest completion"),
             ("sample_norm", "‖output‖ / ‖target‖")]
-    fig, axes = plt.subplots(1, len(keys), figsize=(5.2 * len(keys), 4.4))
+    fig, axes = paper_grid(len(keys), len(keys), aspect=1.1, extra=0.5)
     for ax, (k, title) in zip(axes, keys):
         for x, n in enumerate(names):
             u, hi = cunits[n], _hi(cunits[n])
+            dv = diverged(arms[n], epoch)
             for off, mask, alpha, lab in ((-0.17, ~hi, 0.45, "less ambiguous"), (0.17, hi, 1.0, "more ambiguous")):
                 m, lo_, hi_ = _boot_mean(u[k][mask])
-                ax.bar(x + off, m, width=0.32, color=arms[n]["color"], alpha=alpha,
-                       yerr=[[m - lo_], [hi_ - m]], capsize=3, ecolor=INK,
+                ax.bar(x + off, m, width=0.32, color=arms[n]["color"], alpha=alpha, fill=not dv,
+                       edgecolor=arms[n]["color"], linewidth=1.0 if dv else 0,
+                       yerr=[[m - lo_], [hi_ - m]], capsize=2, ecolor=INK, error_kw=dict(lw=0.8),
                        label=lab if (x == 0 and k == keys[0][0]) else None)
-        ax.axhline(0 if k == "centroid_gap" else (1.0 if k == "sample_norm" else 0), color=MUTED, lw=1)
-        ax.set_xticks(range(len(names)), [arms[n]["label"] for n in names], rotation=30, ha="right", fontsize=7)
+        ax.axhline(0 if k == "centroid_gap" else (1.0 if k == "sample_norm" else 0), color=MUTED, lw=0.8)
+        ax.set_xticks(range(len(names)), [arms[n]["label"] for n in names], rotation=45, ha="right")
         style(ax, title, xlabel="")
-    legend(axes[0], loc="best")
-    fig.suptitle("Centroid degeneracy at the end of training, by ambiguity of the masked position "
-                 "(faded = less ambiguous half)", fontsize=11, color=INK, x=0.01, ha="left")
-    fig.tight_layout()
-    fig.savefig(out, dpi=140, facecolor="white")
-    plt.close(fig)
+    suptitle(fig, "Centroid degeneracy at the end of training, by ambiguity of the masked position "
+                  "(faded = less ambiguous half)")
+    finish(fig, out, legend_from=axes[0],
+           note="hollow bars = last checkpoint before divergence (reported)"
+           if any(diverged(arms[n], epoch) for n in names) else None)
 
 
 def _verdict(ok: bool | None) -> str:
@@ -374,7 +408,7 @@ def section_centroid(all_arms, cunits, cunits0, epoch, number, out_dir) -> tuple
         return ([f"## {number}. Centroid degeneracy", "",
                  f"No `centroid_ep{epoch:03d}.pt` found: set `logging.centroid_probes` and re-run.", ""], [])
     fig_centroid(all_arms, out_dir / "fig_centroid.png")
-    fig_centroid_ambiguity(all_arms, cunits, out_dir / "fig_centroid_ambiguity.png")
+    fig_centroid_ambiguity(all_arms, cunits, epoch, out_dir / "fig_centroid_ambiguity.png")
     L = [f"## {number}. Centroid degeneracy — the mechanism test", "",
          "Fixed probe set: validation sentences with one whole word masked. An oracle MLM (frozen pretrained "
          "bert-base-uncased, used only to build this set) proposes the plausible completions and the ambiguity "
@@ -478,10 +512,8 @@ def section_centroid(all_arms, cunits, cunits0, epoch, number, out_dir) -> tuple
 def fig_compare_training(arms, heading, out):
     """Diagnostics in the downstream feature space (the backbone): comparable across methods.
     The target-space panel is indicative only, since methods may build different targets."""
-    fig, axes = plt.subplots(2, 3, figsize=(15, 7.6))
-    a = axes.ravel()
+    fig, a = paper_grid(6, 3, extra=1.0)
     plot_lines(a[0], arms, "diag", "backbone_sent/pr", "Participation ratio — sentences (downstream features)")
-    legend(a[0], loc="lower right")
     plot_lines(a[1], arms, "diag", "backbone_sent/norm_rank", "Normalized effective rank — sentences")
     plot_lines(a[2], arms, "diag", "backbone_sent/cos", "Mean pairwise cosine — sentences (→1 = collapse)")
     a[2].set_ylim(0, 1.02)
@@ -490,42 +522,47 @@ def fig_compare_training(arms, heading, out):
     plot_lines(a[4], arms, "diag", "backbone_sent/std", "Std of L2-normalized sentences × √D (→0 = collapse)")
     a[4].set_ylim(0, 1.05)
     plot_lines(a[5], arms, "diag", "target_tok/norm_rank", "Normalized effective rank — targets")
-    fig.suptitle(f"{heading} — representation and collapse diagnostics (eval mode, 2048 fixed val sentences)",
-                 fontsize=11, color=INK, x=0.01, ha="left")
-    fig.tight_layout()
-    fig.savefig(out, dpi=140, facecolor="white")
-    plt.close(fig)
+    suptitle(fig, f"{heading} — representation and collapse diagnostics (eval mode, 2048 fixed val sentences)")
+    finish(fig, out, legend_from=a[0], note=divergence_note(arms.values(), FADE_NOTE))
 
 
-def delta_panel(arms, pairs, tasks, units, ep, pred_epoch, ref_name):
-    """Draws Δ (compared − reference) per task: paired bootstrap CI when units exist, else accuracy CIs."""
-    def draw(ax):
-        paired_any = False
-        for k, (ref, other) in enumerate(pairs):
-            xs, ys, lo, hi = [], [], [], []
-            for j, t in enumerate(tasks):
-                if ref in units and other in units and t in units[ref] and t in units[other]:
-                    r = paired_compare(units[ref][t][0], units[other][t][0])
-                    d, l, h = r["delta"], r["ci_lo"], r["ci_hi"]
-                    paired_any = True
-                else:
-                    a, b = rec_at(arms[ref], ep), rec_at(arms[other], ep)
-                    if not a or not b or score(a, t) is None or score(b, t) is None:
-                        continue
-                    d = score(b, t) - score(a, t)
-                    ca, cb = ci95_score(a, t), ci95_score(b, t)
-                    half = math.hypot(ca, cb) if ca is not None and cb is not None else 0.0
-                    l, h = d - half, d + half
-                xs.append(j + 0.15 * (k - (len(pairs) - 1) / 2)), ys.append(100 * d)
-                lo.append(100 * (d - l)), hi.append(100 * (h - d))
-            ax.errorbar(xs, ys, yerr=[lo, hi], fmt=arms[other]["marker"], color=arms[other]["color"], ms=6,
-                        capsize=3, label=f"{arms[other]['label']} − {ref_name}")
-        ax.axhline(0, color=MUTED, lw=1)
-        ax.set_xticks(range(len(tasks)), [TASK_NAMES[t] for t in tasks], rotation=45, ha="right")
-        style(ax, f"Δ score vs {ref_name} @ epoch {pred_epoch if paired_any else ep} (× 100, 95% CI"
-                  f"{', paired' if paired_any else ''})", xlabel="")
-        legend(ax, loc="best")
-    return draw
+def fig_delta(arms, pairs, tasks, units, ep, pred_epoch, ref_name, out):
+    """Δ (compared − reference) per task, one marker per reference (its own color and marker):
+    paired bootstrap CI when units exist, else accuracy CIs; hollow ring = a pre-divergence checkpoint."""
+    fig, (ax,) = paper_grid(1, 1, aspect=0.32, extra=0.9)
+    paired_any = ringed = False
+    for k, (ref, other) in enumerate(pairs):
+        xs, ys, lo, hi, dv = [], [], [], [], []
+        for j, t in enumerate(tasks):
+            if ref in units and other in units and t in units[ref] and t in units[other]:
+                r = paired_compare(units[ref][t][0], units[other][t][0])
+                d, l, h = r["delta"], r["ci_lo"], r["ci_hi"]
+                paired_any, at = True, pred_epoch
+            else:
+                at = ep
+                a, b = rec_at(arms[ref], ep), rec_at(arms[other], ep)
+                if not a or not b or score(a, t) is None or score(b, t) is None:
+                    continue
+                d = score(b, t) - score(a, t)
+                ca, cb = ci95_score(a, t), ci95_score(b, t)
+                half = math.hypot(ca, cb) if ca is not None and cb is not None else 0.0
+                l, h = d - half, d + half
+            xs.append(j + 0.8 * (k - (len(pairs) - 1) / 2) / max(len(pairs), 1)), ys.append(100 * d)
+            lo.append(100 * (d - l)), hi.append(100 * (h - d))
+            dv.append(diverged(arms[ref], at) or diverged(arms[other], at))
+        ax.errorbar(xs, ys, yerr=[lo, hi], fmt=arms[ref]["marker"], color=arms[ref]["color"], ms=MS + 1,
+                    capsize=1.5, elinewidth=0.8, label=arms[ref]["label"])
+        if any(dv):
+            ring(ax, [x for x, f in zip(xs, dv) if f], [y for y, f in zip(ys, dv) if f], arms[ref]["color"])
+            ringed = True
+    ax.axhline(0, color=MUTED, lw=0.8)
+    ax.set_xticks(range(len(tasks)), [TASK_NAMES[t] + (f"\n{METRIC_NAMES[t]}" if t.startswith("squad") else "")
+                                      for t in tasks])
+    compared = {o for _, o in pairs}
+    who = arms[compared.pop()]["label"] if len(compared) == 1 else "compared"
+    style(ax, f"Δ = {who} − {ref_name}, epoch {pred_epoch if paired_any else ep} "
+              f"(× 100, 95% CI{', paired' if paired_any else ''}; marker = the {ref_name})", xlabel="")
+    finish(fig, out, legend_from=ax, note=RING_NOTE.split(";")[0] if ringed else None)
 
 
 def section_compare(key, number, all_arms, units, tasks, epoch, out_dir) -> tuple[list[str], list[str]]:
@@ -538,7 +575,8 @@ def section_compare(key, number, all_arms, units, tasks, epoch, out_dir) -> tupl
     ep = last_epoch(arms)
     fig_compare_training(arms, heading, out_dir / f"fig_{key}_training.png")
     fig_scores(arms, tasks, f"{heading} — downstream over pretraining (dotted = majority-class baseline)",
-               out_dir / f"fig_{key}_downstream.png", extra=delta_panel(arms, pairs, tasks, units, ep, epoch, ref_name))
+               out_dir / f"fig_{key}_downstream.png")
+    fig_delta(arms, pairs, tasks, units, ep, epoch, ref_name, out_dir / f"fig_{key}_delta.png")
 
     L = [f"## {number}. {heading}", "", intro, "",
          f"**End of training** (last common downstream epoch {ep}; scores × 100)", "",
@@ -557,7 +595,7 @@ def section_compare(key, number, all_arms, units, tasks, epoch, out_dir) -> tupl
         L += contrast_table(rows, lambda n: arms[n]["label"]) + [""]
     else:
         L += ["Paired tests need per-unit outcomes for these arms (`python analyze_grid.py preds`).", ""]
-    return L, [f"`fig_{key}_training.png`", f"`fig_{key}_downstream.png`"]
+    return L, [f"`fig_{key}_training.png`", f"`fig_{key}_downstream.png`", f"`fig_{key}_delta.png`"]
 
 
 def cmd_report(args):
@@ -570,7 +608,7 @@ def cmd_report(args):
     tasks = [t for t in TASK_NAMES if all(a["down"] and t in tasks_in(a["down"][0]) for a in arms.values())]
     ep = last_epoch(arms)
     units = {n: with_squad_em(torch.load(p, weights_only=False)["units"]) for n in ALL_ARMS
-             if (p := units_path(grid, args.epoch, n)).exists()}
+             if (p := units_path(grid, reported_epoch(grid / n, args.epoch), n)).exists()}
 
     fig_training(arms, out_dir / "fig_grid_training.png")
     fig_scores(arms, tasks, "Objective × target grid — downstream over pretraining (dotted = majority-class baseline)",
@@ -636,7 +674,7 @@ def cmd_report(args):
     all_arms = {**arms, **{n: a for n in BASELINES if (a := load_arm(grid, n))}}
     figs = ["`fig_grid_training.png`", "`fig_grid_downstream.png`", "`fig_grid_interaction.png`"]
     cunits = {n: torch.load(p, weights_only=False)["units"] for n in ALL_ARMS
-              if (p := centroid_path(grid, args.epoch, n)).exists()}
+              if (p := centroid_path(grid, reported_epoch(grid / n, args.epoch), n)).exists()}
     cunits0 = {n: torch.load(p, weights_only=False)["units"] for n in ALL_ARMS
                if (p := centroid_path(grid, 0, n)).exists()}
     lines, names = section_centroid(all_arms, cunits, cunits0, args.epoch, 5, out_dir)

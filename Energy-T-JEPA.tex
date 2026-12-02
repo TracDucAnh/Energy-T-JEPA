@@ -75,11 +75,11 @@ with $\bar\theta \leftarrow \tau\bar\theta + (1-\tau)\theta$. Figure~\ref{fig:et
 architecture; this proposal retains the encoders, masking, EMA and stop-gradient, and changes only
 the loss and a single noise channel into the predictor.
 
-\paragraph{Relation to data2vec and I-JEPA.}
-This instantiation is deliberately close to data2vec (Baevski et al., 2022). The context encoder
-reads \texttt{[MASK]} tokens in place, as in BERT and data2vec. Targets average the top-$K$
-layer-normed layers of the EMA encoder, as in data2vec. It keeps the JEPA principle of prediction
-in representation space through a dedicated predictor, and differs from data2vec in three ways:
+\paragraph{Relation to Data2vec and I-JEPA.}
+This instantiation is deliberately close to Data2vec (Baevski et al., 2022). The context encoder
+reads \texttt{[MASK]} tokens in place, as in BERT and Data2vec. Targets average the top-$K$
+layer-normed layers of the EMA encoder, as in Data2vec. It keeps the JEPA principle of prediction
+in representation space through a dedicated predictor, and differs from Data2vec in three ways:
 \begin{enumerate}\itemsep1pt
 \item a separate transformer predictor $g_\phi$ instead of a linear regression head;
 \item a latent variable $\varepsilon$ fed to the predictor;
@@ -90,14 +90,14 @@ and I-JEPA dropped. It carries the information about the target that the context
 determine.
 
 \paragraph{Where the contribution lies.}
-The real differences between Energy T-JEPA and data2vec are therefore the three elements above:
+The real differences between Energy T-JEPA and Data2vec are therefore the three elements above:
 the separate transformer predictor, the latent $\varepsilon$ (the $z$ of JEPA), and the
 distributional objective. The contribution should be judged on these, not on whether the target
 averages one layer or eight. The number of target layers is an orthogonal design choice. We
 evaluate it as an ablation in a $2\times2$ grid that crosses the objective (energy score versus
 point-predictor squared error on the same backbone) with the target (top-$K$ average versus last
 layer). If the last-layer target collapses under squared error but not under the energy score, the
-objective itself removes the need for data2vec's stabilizer. If it collapses under both, multi-layer
+objective itself removes the need for Data2vec's stabilizer. If it collapses under both, multi-layer
 targets are a stabilizer worth reporting in their own right.
 
 A variant faithful to I-JEPA (Assran et al., 2023) is kept as an ablation. In that variant the
@@ -252,7 +252,7 @@ by itself remove collapse pressure.
 \paragraph{The second ingredient: targets that are costly to collapse.}
 Since the scoring rule alone leaves collapse weakly rewarded, stability has to come from how the
 targets are produced. We use an EMA teacher with stop-gradient on its outputs, and targets that
-average the top-$K$ layer-normalized blocks of the teacher, as data2vec does. Collapse lowers the
+average the top-$K$ layer-normalized blocks of the teacher, as Data2vec does. Collapse lowers the
 loss only if the targets can become (nearly) input-independent cheaply. With a last-layer target
 this needs only the top of the network to forget its input, a short path that a single
 normalization layer can take. With a top-$K$ target, every one of the $K$ averaged layers must
@@ -261,7 +261,7 @@ through the intermediate layers, merging the top layers alone leaves most of the
 and that part is largely predictable from the context, so the loss keeps rewarding encoders that
 preserve information.
 
-Per-token LayerNorm of the targets, as in I-JEPA and data2vec, does not provide this protection by
+Per-token LayerNorm of the targets, as in I-JEPA and Data2vec, does not provide this protection by
 itself. It fixes $\EE\|\zT^{(j)}\|_2^2 = d$, but
 $\operatorname{tr}\Sigma_z = d - \|\EE\,\zT^{(j)}\|_2^2$, and a constant normalized vector
 satisfies the norm constraint with $\Sigma_z = 0$. The argument above is dynamical rather than a
@@ -315,7 +315,7 @@ matched across arms.
   identical backbone, data (1M sentences), schedule (30 epochs) and seed, with frozen-backbone
   evaluation every 5 epochs. Contrasts use paired McNemar tests on the same test examples, and the
   interaction (does the energy score help more with last-layer targets?) uses a paired bootstrap.
-\item \textbf{A data2vec--I-JEPA ladder.} Starting from the baseline, move toward I-JEPA one
+\item \textbf{A Data2vec--I-JEPA ladder.} Starting from the baseline, move toward I-JEPA one
   choice at a time: (a) last-layer targets instead of the top-$K$ average, then (b) a context
   encoder that never sees the target span, queried by mask tokens plus positions. Rung (b) is the
   I-JEPA-faithful variant that collapsed in our pilot. Running each rung with squared error and
@@ -341,7 +341,7 @@ matched across arms.
   the objective.
 \item \textbf{Calibration.} Check that predicted sample dispersion tracks the oracle conditional
   variance, and that the predictor does not ignore $\varepsilon$.
-\item \textbf{Transfer.} IMDB, SNLI, SQuAD, MTEB/FEVER, MTEB/MS~MARCO against BERT, data2vec and
+\item \textbf{Transfer.} IMDB, SNLI, SQuAD, MTEB/FEVER, MTEB/MS~MARCO against BERT, Data2vec and
   VICReg.
 \end{enumerate}
 
@@ -356,7 +356,7 @@ Figure~\ref{fig:etjepa}: 25\% span masking read by the context encoder, a 4-laye
 an EMA teacher ($\tau$: $0.996 \to 1$). Energy T-JEPA uses $\beta = 1$, $K = 4$; T-JEPA MSE is the
 same predictor without $\varepsilon$ ($K = 1$) trained with squared error. As a target ablation,
 both are also trained with last-layer targets (layer-normalized) instead of the top-8 average. The baselines are BERT masked language modelling (15\%,
-80/10/10) and data2vec (linear head, Smooth~$\ell_1$, top-10 FFN targets). Hyperparameters are
+80/10/10) and Data2vec (linear head, Smooth~$\ell_1$, top-10 FFN targets). Hyperparameters are
 shared across methods and not tuned per method. Each backbone is frozen and evaluated with a
 linear head on POS tagging (UD English-EWT), NER (CoNLL-2003), GLUE (dev sets) and SQuAD~v1.1
 (dev; linear start/end head, 128-token windows; token-overlap F1 and exact match, EM). Paired contrasts use the exact McNemar test for
@@ -380,7 +380,7 @@ Model & POS & NER & CoLA & SST-2 & MRPC & STS-B & QQP & MNLI-m & MNLI-mm & QNLI 
 Random init                    & 72.1 & 26.1 & 2.6  & 65.5 & 67.2 & 60.7 & 74.4 & 53.2 & 54.8 & 70.7 & 53.8 & 55.8 & 6.7  & 0.8 \\
 \midrule
 BERT (MLM)                     & 93.9 & 62.7 & 26.7 & \textbf{78.3} & \textbf{70.6} & \textbf{69.9} & \textbf{77.2} & \textbf{59.5} & \textbf{61.9} & \textbf{73.8} & 53.4 & 63.6 & 11.9 & 5.5 \\
-data2vec                       & 88.4 & 50.0 & 16.0 & 73.6 & 66.4 & 40.1 & 74.3 & 54.7 & 56.5 & 68.5 & 50.9 & 55.4 & 10.5 & 4.1 \\
+Data2vec                       & 88.4 & 50.0 & 16.0 & 73.6 & 66.4 & 40.1 & 74.3 & 54.7 & 56.5 & 68.5 & 50.9 & 55.4 & 10.5 & 4.1 \\
 \midrule
 T-JEPA MSE, last layer         & 61.6 & 29.6 & 12.7 & 61.5 & 59.6 & 19.4 & 70.5 & 44.2 & 44.9 & 60.2 & 49.1 & 46.7 & 7.3 & 1.8 \\
 Energy T-JEPA, last layer      & 70.7 & 34.6 & 9.6  & 62.6 & 62.7 & 26.9 & 70.9 & 46.1 & 47.3 & 62.2 & 51.3 & 48.7 & 3.9 & 1.2 \\
@@ -434,7 +434,7 @@ T-JEPA MSE, top-8              & $+0.031$ $[+0.026, +0.035]$ & 0.771 & 1.00 & 0.
 Energy T-JEPA, top-8           & $-0.014$ $[-0.018, -0.009]$ & 1.000 & 2.57 & 0.623 & $-0.102$ \\
 T-JEPA MSE, last layer         & $-0.010$ $[-0.015, -0.006]$ & 0.927 & 1.00 & 0.136 & $-0.586$ \\
 Energy T-JEPA, last layer      & $-0.013$ $[-0.017, -0.009]$ & 0.999 & 2.52 & 0.178 & $-0.545$ \\
-data2vec                       & $-0.042$ $[-0.052, -0.032]$ & 0.850 & 1.00 & 0.516 & $-0.221$ \\
+Data2vec                       & $-0.042$ $[-0.052, -0.032]$ & 0.850 & 1.00 & 0.516 & $-0.221$ \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -453,9 +453,9 @@ completions in target and backbone space: both objectives merge them by the same
 Energy T-JEPA with top-8 targets matches BERT on GLUE avg (62.8 against 63.6). Paired tests favour
 it on the token-level tasks (POS $+0.8$, NER $+2.8$, SQuAD F1 $+0.9$; SQuAD EM 6.8 against 5.5) and favour BERT on
 sentence-pair tasks (MNLI-m $-1.5$, MNLI-mm $-2.4$, QQP F1 $-1.0$), all significant after Holm.
-It is significantly better than data2vec on 8 of the 12 test sets (for instance STS-B $+26$, NER
-$+16$), but data2vec was still improving at epoch 50 under the shared hyperparameters, so this is
-not evidence against data2vec at its own recipe.
+It is significantly better than Data2vec on 8 of the 12 test sets (for instance STS-B $+26$, NER
+$+16$), but Data2vec was still improving at epoch 50 under the shared hyperparameters, so this is
+not evidence against Data2vec at its own recipe.
 
 \paragraph{Representation geometry.}
 Figures~\ref{fig:points-tok} and~\ref{fig:points-sent} project the frozen last-layer features of
@@ -466,7 +466,7 @@ clearly as BERT does. The last-layer arms keep a high effective rank (352 and 31
 lexical categories into one diffuse cloud, the geometric counterpart of their below-random
 downstream scores. At the sentence level, a probe-free 10-nearest-neighbour topic classifier on AG
 News gives the same ranking as the linear probes: BERT 86.0\%, T-JEPA MSE top-8 81.1\%, Energy
-T-JEPA top-8 79.3\%, data2vec 60.9\%, random initialization 53.2\%, and the last-layer arms 35.7\%
+T-JEPA top-8 79.3\%, Data2vec 60.9\%, random initialization 53.2\%, and the last-layer arms 35.7\%
 and 41.3\%, below the untrained backbone. The sentence space of Energy T-JEPA is more anisotropic
 than that of T-JEPA MSE (mean cosine 0.74 against 0.64), which is consistent with its lower STS-B
 score.
@@ -477,7 +477,7 @@ score.
 \caption{Token embeddings at epoch 50: 97{,}351 tokens from 4{,}000 held-out pretraining
 sentences, colored by lexical category (L2-normalized, PCA, shared axes). Top row: random
 initialization, BERT (MLM), an unsupervised SimCSE run from scratch (not used as a baseline:
-dropout views of an untrained encoder are matched trivially), data2vec. Bottom row: T-JEPA MSE and
+dropout views of an untrained encoder are matched trivially), Data2vec. Bottom row: T-JEPA MSE and
 Energy T-JEPA with last-layer targets, then with top-8 targets (ours). Each panel reports the
 variance share of the first two components, the effective rank and the mean pairwise cosine.}
 \label{fig:points-tok}
@@ -526,7 +526,7 @@ Gneiting, T. \& Raftery, A.~E. (2007). Strictly proper scoring rules, prediction
 \emph{JASA}, 102(477), 359--378.\\
 Sz\'ekely, G.~J. \& Rizzo, M.~L. (2013). Energy statistics: a class of statistics based on
 distances. \emph{J.\ Statistical Planning and Inference}, 143(8), 1249--1272.\\
-Baevski, A.\ et al.\ (2022). data2vec: A general framework for self-supervised learning in speech,
+Baevski, A.\ et al.\ (2022). Data2vec: A general framework for self-supervised learning in speech,
 vision and language. \emph{ICML}.\\
 Assran, M.\ et al.\ (2023). Self-supervised learning from images with a joint-embedding predictive
 architecture. \emph{CVPR}.\\

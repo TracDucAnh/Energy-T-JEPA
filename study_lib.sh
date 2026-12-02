@@ -46,10 +46,13 @@ optim.grad_accum=$GRAD_ACCUM eval.every_epochs=$EVAL_EVERY eval.at_start=true mo
 
 log() { echo "$(date '+%F %T') [$HOST] $*"; }
 
-arm_done() {
-  local f="$CKPT_DIR/$1/logs/downstream.jsonl"
-  [ -f "$f" ] && grep -q "\"epoch\": $EPOCHS[,}]" "$f"
+# finished <arm dir>: evaluated at the last epoch, or stopped at a divergence (logging.stop_on_divergence, divergence.py)
+finished() {
+  { [ -f "$1/logs/downstream.jsonl" ] && grep -q "\"epoch\": $EPOCHS[,}]" "$1/logs/downstream.jsonl"; } ||
+    { [ -f "$1/divergence.json" ] && grep -q '"stopped": true' "$1/divergence.json"; }
 }
+
+arm_done() { finished "$CKPT_DIR/$1"; }
 
 # ── claims: an arm is owned by whoever creates $CKPT_DIR/.claims/<arm> (mkdir is atomic) ──
 CLAIMS="$CKPT_DIR/.claims"
@@ -244,7 +247,7 @@ import_arm() {
   local srcdir=$1; shift
   local src=$srcdir/$1 dst=$CKPT_DIR/$2 f
   arm_done "$2" && return 0
-  if [ ! -f "$src/logs/downstream.jsonl" ] || ! grep -q "\"epoch\": $EPOCHS[,}]" "$src/logs/downstream.jsonl"; then
+  if ! finished "$src"; then
     log "[$2] no finished $src: it will be trained here"
     return 0
   fi
@@ -253,7 +256,7 @@ import_arm() {
     return 0
   fi
   mkdir -p "$dst/logs"
-  for f in "$src"/logs/*.jsonl "$src"/config.yaml "$src"/train.log "$src"/backbone_ep*.pt "$src"/centroid_ep*.pt; do
+  for f in "$src"/logs/*.jsonl "$src"/config.yaml "$src"/train.log "$src"/divergence.json "$src"/backbone_ep*.pt "$src"/centroid_ep*.pt; do
     [ -f "$f" ] || continue
     case $f in */logs/*) ln -f "$f" "$dst/logs/" 2>/dev/null || cp -p "$f" "$dst/logs/" ;;
                       *) ln -f "$f" "$dst/" 2>/dev/null || cp -p "$f" "$dst/" ;; esac

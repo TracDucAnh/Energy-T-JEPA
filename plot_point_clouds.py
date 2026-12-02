@@ -1,7 +1,7 @@
 # plot_point_clouds.py
 # ─────────────────────────────────────────────────────────────────────────────
 # Point clouds of the scale-study models, two canvases per view:
-#   2 × 5  row 1  BERT · SpanBERT · ELECTRA (discriminator) · data2vec · BootBERT
+#   2 × 5  row 1  BERT · SpanBERT · ELECTRA (discriminator) · Data2vec · BootBERT
 #          row 2  VICReg · Barlow Twins · Naive T-JEPA (I-JEPA-style) · T-JEPA MSE (top-8, ours)
 #                 · Energy T-JEPA (top-8, ours)
 #   2 × 2  the latent-prediction ladder: data2vec → Naive T-JEPA → T-JEPA MSE top-8 → Energy T-JEPA top-8
@@ -13,7 +13,8 @@
 # collapsed model shows up as a dot and an anisotropic one as a thin streak (t-SNE/UMAP
 # would rescale every cloud). A cloud smaller than 10% of the shared axes is drawn as a ringed
 # clump, with an inset zoomed to its own extent (the zoom factor is printed) so the clumped points
-# stay visible. Each panel reports the PC1/PC2 variance share, the total variance, the effective
+# stay visible. A diverged arm (divergence.py) is drawn at its last checkpoint before the onset, marked
+# † with that epoch in its subtitle, as in the tables. Each panel reports the PC1/PC2 variance share, the total variance, the effective
 # rank, the mean cosine and (sentences) the 10-NN topic accuracy. Fonts: Times New Roman
 # (analyze_run.py), sized for the canvas printed at the paper's text (2 × 5) or column (2 × 2) width.
 #
@@ -37,6 +38,7 @@ from transformers import BertTokenizerFast
 
 from analyze_run import C1, C2, C3, C4, GRID, INK, MUTED
 from data import SentenceDataset
+from divergence import reported_epoch
 from downstream import load_task
 from tjepa import build_encoder
 
@@ -44,7 +46,7 @@ PANELS = [  # (arm, title, subtitle), row-major on the 2 × 5 canvas
     ("bert_mlm", "BERT", "MLM"),
     ("spanbert", "SpanBERT", "MLM + span boundary"),
     ("electra", "ELECTRA", "replaced token detection"),
-    ("d2v", "data2vec", "latent, top-10 FFN"),
+    ("d2v", "Data2vec", "latent, top-10 FFN"),
     ("bootbert", "BootBERT", "latent, EMA last layer"),
     ("vicreg", "VICReg", "joint embedding"),
     ("barlow_twins", "Barlow Twins", "joint embedding"),
@@ -52,7 +54,7 @@ PANELS = [  # (arm, title, subtitle), row-major on the 2 × 5 canvas
     ("mse_topk", "T-JEPA MSE (ours)", "top-8, squared error"),
     ("energy_topk", "Energy T-JEPA (ours)", "top-8, β = 1, K = 4"),
 ]
-LADDER = {"d2v": "data2vec", "naive_tjepa": "Naive T-JEPA",            # the 2 × 2 canvas, row-major,
+LADDER = {"d2v": "Data2vec", "naive_tjepa": "Naive T-JEPA",            # the 2 × 2 canvas, row-major,
           "mse_topk": "T-JEPA MSE top-8", "energy_topk": "Energy T-JEPA top-8"}   # with one-line titles
 # canvas geometry in inches and font sizes in pt. The 2 × 5 canvas (~15 in) is printed at text
 # width (~7 in, scale ≈ 0.47); the 2 × 2 canvas (~6.6 in square) at column width (~3.3 in, scale ≈ 0.5):
@@ -298,7 +300,9 @@ def main():
     args = p.parse_args()
 
     run = Path(args.run_dir)
-    ckpt = lambda name: run / name / f"backbone_ep{args.epoch:03d}.pt"
+    # a diverged arm is drawn at its last checkpoint before the onset, as in every table (divergence.py)
+    ep_of = lambda name: reported_epoch(run / name, args.epoch)
+    ckpt = lambda name: run / name / f"backbone_ep{ep_of(name):03d}.pt"
     present = [a for a, _, _ in PANELS if ckpt(a).exists()]
     if not present:
         raise SystemExit(f"no backbone_ep{args.epoch:03d}.pt under {run}")
@@ -314,6 +318,9 @@ def main():
 
     tok_panel, sent_panel = {}, {}                       # arm → panel, computed once for both canvases
     for arm, name, sub in PANELS:
+        if ep_of(arm) != args.epoch:
+            name += "$^\\dagger$"
+            sub += f", epoch {ep_of(arm)}"
         if ckpt(arm).exists():
             enc = load_backbone(ckpt(arm), device)
         else:
@@ -345,7 +352,8 @@ def main():
             out = out_dir / f"fig_points_{view}{suffix}"
             panels = [panel[a] for a in arms]
             if layout == "2x2":                         # one-line ladder titles
-                panels = [(LADDER[a], "", *p[2:]) for a, p in zip(arms, panels)]
+                panels = [(LADDER[a] + ("$^\\dagger$" if ep_of(a) != args.epoch else ""), "", *p[2:])
+                          for a, p in zip(arms, panels)]
             cloud_figure(panels, legend, out, layout=layout, **style)
             saved.append(f"{out.name}.{{png,pdf}}")
     print(f"epoch {args.epoch}: {n_tok:,} tokens from {len(tok_seqs):,} {source}; "

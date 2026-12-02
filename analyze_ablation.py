@@ -12,7 +12,7 @@
 #                            3. summary + selection  4. paired tests vs the reference (and the
 #                            selected setting vs MSE)  5. mechanism (centroid degeneracy)
 #   fig_ablation_<key>.png   every score against the swept value, one figure per swept key
-#                            (MSE = dashed line, error bars = range over 5 head seeds)
+#                            (MSE = dashed line, error bars = range over 5 head seeds); printed width, + .pdf
 # ─────────────────────────────────────────────────────────────────────────────
 
 from __future__ import annotations
@@ -31,9 +31,12 @@ import numpy as np
 import torch
 import yaml
 
-from analyze_run import C1, C2, INK, MUTED, METRIC_NAMES, TASK_NAMES, read_jsonl, score, small_multiples, style, tasks_in
-from analyze_scale import _boot_mean, _hi, centroid_path, contrast_rows, contrast_table, units_path
+from analyze_run import (C1, C2, INK, LW, MS, MUTED, METRIC_NAMES, TASK_NAMES, finish, paper_grid, read_jsonl, score,
+                         style, suptitle, tasks_in)
+from analyze_scale import (RING_NOTE, _boot_mean, _hi, centroid_path, contrast_rows, contrast_table, diverged, ring,
+                           units_path)
 from collect_downstream import GLUE, QA, TOKEN, glue_avg, table
+from divergence import load as load_divergence, record_at, reported_epoch
 from paired_test import with_squad_em
 from downstream import unit_score
 
@@ -63,7 +66,9 @@ def load_arm(run: Path, name: str) -> dict | None:
     log = (d / "train.log").read_text(errors="ignore") if (d / "train.log").exists() else ""
     m = re.findall(r"batch_size=(\d+) = (\d+) × (\d+)", log)
     n = re.findall(r"([\d,]+) sentences\s+\|", log)
-    return dict(name=name, cfg=yaml.safe_load(open(d / "config.yaml")), down=read("downstream.jsonl"),
+    down = read("downstream.jsonl")
+    return dict(name=name, cfg=yaml.safe_load(open(d / "config.yaml")),
+                down=[r for r in down if not r.get("prediverge")], down_all=down, div=load_divergence(d),
                 train=read("train.jsonl"), val=read("val.jsonl"), imported=(d / "IMPORTED").exists(),
                 accum=int(m[-1][1]) if m else None, n_train=int(n[-1].replace(",", "")) if n else None)
 
@@ -98,7 +103,8 @@ def order(arms: dict, ref: dict) -> list[str]:
 
 
 def final(arm: dict, epoch: int) -> dict | None:
-    return next((r for r in reversed(arm["down"]) if r["epoch"] == epoch), None)
+    """The arm's record at `epoch`, or at its pre-divergence epoch if it diverged earlier (divergence.py)."""
+    return record_at(arm.get("down_all", arm["down"]), arm.get("div"), epoch)
 
 
 def throughput(arm: dict) -> float | None:
@@ -108,7 +114,7 @@ def throughput(arm: dict) -> float | None:
 
 def load_units(run: Path, epoch: int, names) -> dict:
     return {n: with_squad_em(torch.load(p, weights_only=False)["units"])
-            for n in names if (p := units_path(run, epoch, n)).exists()}
+            for n in names if (p := units_path(run, reported_epoch(run / n, epoch), n)).exists()}
 
 
 # ── preds (GPU) ───────────────────────────────────────────────────────────────
@@ -120,8 +126,9 @@ def cmd_preds(args):
     run = Path(args.run_dir)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     for name in args.arms:
-        ckpt = run / name / f"backbone_ep{args.epoch:03d}.pt"
-        out = units_path(run, args.epoch, name)
+        ep = reported_epoch(run / name, args.epoch)          # pre-divergence epoch if it diverged
+        ckpt = run / name / f"backbone_ep{ep:03d}.pt"
+        out = units_path(run, ep, name)
         if out.exists():
             print(f"[{name}] per-unit outcomes already at {out}")
             continue
@@ -131,7 +138,7 @@ def cmd_preds(args):
         cfg = yaml.safe_load(open(run / name / "config.yaml"))      # the arm's own eval protocol
         tok = BertTokenizerFast.from_pretrained(cfg["data"]["tokenizer"])
         units = predictions(str(ckpt), tok, cfg["eval"], args.head_seeds, device)
-        torch.save(dict(units=units, epoch=args.epoch), out)
+        torch.save(dict(units=units, epoch=ep), out)
         print(f"[{name}] saved {out}")
 
 
@@ -165,7 +172,7 @@ def section_setup(arms, names, ref, epoch) -> list[str]:
 
 
 def section_tables(arms, names, ref, epoch) -> list[str]:
-    rows = [(*label(arms[n], ref), epoch if final(arms[n], epoch) else None, final(arms[n], epoch)) for n in names]
+    rows = [(*label(arms[n], ref), (r := final(arms[n], epoch)) and r["epoch"], r) for n in names]
     rows = [(f"{a} (`{n}`)", b, e, r) for n, (a, b, e, r) in zip(names, rows)]
     chance = next((r for *_, r in rows if r), None)
     first = 1 if names and is_mse(arms[names[0]]) else 0     # the MSE reference does not compete for bold
@@ -279,7 +286,7 @@ def section_mechanism(run, arms, names, ref, epoch) -> list[str]:
          "completions covered | dist. to nearest completion (hi) | target spread | Δ spread |",
          "|---|---|---|---:|---:|---:|---:|---:|---:|"]
     for n in names:
-        p, p0 = centroid_path(run, epoch, n), centroid_path(run, 0, n)
+        p, p0 = centroid_path(run, reported_epoch(run / n, epoch), n), centroid_path(run, 0, n)
         if not p.exists():
             continue
         u = torch.load(p, weights_only=False)["units"]
@@ -309,13 +316,13 @@ def fig_sweep(arms, names, ref, epoch, units, dotted, short, out) -> bool:
     tests = tasks_in(final(ref, epoch) or {})
     glue = [("glue", "GLUE avg")] if not math.isnan(glue_avg(final(ref, epoch) or {})) else []
     panels = [(t, f"{TASK_NAMES[t]} · {METRIC_NAMES[t]}") for t in tests] + glue + [("seq_s", "throughput (seq/s)")]
-    fig, axes = small_multiples(len(panels), ncols=5, w=3.4, h=2.8)
+    fig, axes = paper_grid(len(panels), 5, aspect=0.85, extra=0.8)
     xs = [float(v) for v, _ in pts]
     for ax, (t, title) in zip(axes, panels):
         style(ax, title, xlabel=short)
         if t == "seq_s":
             ys = [throughput(arms[n]) or math.nan for _, n in pts]
-            ax.plot(xs, ys, "-o", color=C1, ms=4)
+            ax.plot(xs, ys, "-o", color=C1, lw=LW, ms=MS)
         else:
             vals = []
             for _, n in pts:
@@ -324,24 +331,23 @@ def fig_sweep(arms, names, ref, epoch, units, dotted, short, out) -> bool:
                 v = s if s else ((glue_avg(rec) if t == "glue" else score(rec, t)),) * 3
                 vals.append([100 * x if x is not None else math.nan for x in v])
             m, lo, hi = (np.array(c) for c in zip(*vals))
-            ax.errorbar(xs, m, yerr=[m - lo, hi - m], fmt="-o", color=C1, ms=4, capsize=2, lw=1.5)
+            ax.errorbar(xs, m, yerr=[m - lo, hi - m], fmt="-o", color=C1, ms=MS, capsize=1.5, lw=LW,
+                        label="Energy T-JEPA")
+            dv = [diverged(arms[n], epoch) for _, n in pts]
+            if any(dv):
+                ring(ax, [x for x, f in zip(xs, dv) if f], [y for y, f in zip(m, dv) if f], C1)
             if mse:
                 rec = final(arms[mse], epoch) or {}
                 s = seed_scores(units, mse, t) if t != "glue" else None
                 y = s[0] if s else (glue_avg(rec) if t == "glue" else score(rec, t))
                 if y is not None and not math.isnan(y):
-                    ax.axhline(100 * y, color=C2, ls="--", lw=1.2)
+                    ax.axhline(100 * y, color=C2, ls="--", lw=LW, label="T-JEPA MSE (reference)")
         if dotted in LOG2_X:
             ax.set_xscale("log", base=2)
         ax.set_xticks(xs, [str(v) for v, _ in pts])
-    handles = [plt.Line2D([], [], color=C1, marker="o", label="Energy T-JEPA"),
-               plt.Line2D([], [], color=C2, ls="--", label="T-JEPA MSE (reference)")]
-    fig.legend(handles=handles, loc="upper right", frameon=False, fontsize=9, labelcolor=INK)
-    fig.suptitle(f"Ablation of {short} at epoch {epoch} (other settings at the reference; error bars: 5 head seeds)",
-                 x=0.01, ha="left", fontsize=11, color=INK)
-    fig.tight_layout(rect=(0, 0, 1, 0.95))
-    fig.savefig(out, dpi=140, facecolor="white")
-    plt.close(fig)
+    suptitle(fig, f"Ablation of {short} at epoch {epoch} (other settings at the reference; error bars: 5 head seeds)")
+    finish(fig, out, legend_from=axes[0],
+           note=RING_NOTE.split(";")[0] if any(diverged(arms[n], epoch) for _, n in pts) else None)
     return True
 
 

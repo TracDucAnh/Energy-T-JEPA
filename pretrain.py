@@ -12,7 +12,9 @@
 #   python pretrain.py --setting ema --resume                # continue runs/ema
 #
 # Output in runs/<setting>/:
-#   config.yaml, last.pt, backbone_epXXX.pt,
+#   config.yaml, last.pt, backbone_epXXX.pt (+ centroid_epXXX.pt): every evaluated epoch, the last
+#   logging.keep_backbones epochs and the pre-divergence one (all of them while a divergence is pending), divergence.json
+#   (divergence.py: onset and the pre-divergence epoch, which is then evaluated with prediverge: true),
 #   logs/train.jsonl  logs/diag.jsonl  logs/val.jsonl  logs/downstream.jsonl
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -35,9 +37,10 @@ from baselines import ELECTRA, BarlowTwins, BertMLM, BootBERT, SpanBERT, VICReg
 from centroid import centroid_stats, load_probe
 from data import SentenceDataset, SpanMaskCollator, fixed_batches, make_loader
 from diagnostics import evaluate_val_loss, run_diagnostics
+from divergence import FILE as DIVERGENCE_FILE, RULE, DivergenceMonitor, read_jsonl, replay, verdict
 from lamb import Lamb
 from downstream import evaluate_backbone
-from tjepa import EnergyTJEPA
+from tjepa import EnergyTJEPA, build_encoder
 
 
 # ── config ────────────────────────────────────────────────────────────────────
@@ -221,12 +224,30 @@ def save_backbone(model, cfg, epoch, path: Path):
                     epoch=epoch, setting=cfg["setting"]), path)
 
 
-def downstream(model, tokenizer, cfg, device, epoch, step, logger):
+def load_backbone(path: Path, device):
+    ckpt = torch.load(path, map_location="cpu")
+    enc = build_encoder(ckpt["max_length"])
+    enc.load_state_dict(ckpt["encoder"])
+    return enc.requires_grad_(False).to(device)
+
+
+def prune_backbones(out_dir: Path, cfg: dict, keep: int, protect=()):
+    """Delete per-epoch checkpoints (backbone + centroid units) except the evaluated epochs, the last
+    `keep` and the protected ones."""
+    every, last = cfg["eval"]["every_epochs"], cfg["optim"]["epochs"]
+    eps = sorted(int(p.stem[-3:]) for p in out_dir.glob("backbone_ep[0-9][0-9][0-9].pt"))
+    for e in eps[:-keep] if keep else eps:
+        if e % every and e != last and e not in protect:
+            for name in (f"backbone_ep{e:03d}.pt", f"centroid_ep{e:03d}.pt"):
+                (out_dir / name).unlink(missing_ok=True)
+
+
+def downstream(encoder, tokenizer, cfg, device, epoch, step, logger, **extra):
     print(f"  ── downstream eval @ epoch {epoch} ──", flush=True)
     t0 = time.time()
-    results = evaluate_backbone(model.backbone(cfg["eval"]["encoder"]), tokenizer, cfg["eval"], device)
+    results = evaluate_backbone(encoder, tokenizer, cfg["eval"], device)
     flat = {f"{task}/{k}": v for task, r in results.items() for k, v in r.items()}
-    logger.write("downstream", dict(epoch=epoch, step=step, **flat))
+    logger.write("downstream", dict(epoch=epoch, step=step, **extra, **flat))
     print(f"  ── downstream done in {time.time() - t0:.0f}s ──", flush=True)
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
@@ -377,9 +398,43 @@ def main():
             torch.save(dict(units=units, epoch=0, step=0), out_dir / "centroid_ep000.pt")
         logger.write("diag", dict(step=0, epoch=0, **ref_stats))
         if cfg["eval"]["at_start"]:
-            downstream(model, tokenizer, cfg, device, 0, 0, logger)
+            downstream(model.backbone(cfg["eval"]["encoder"]), tokenizer, cfg, device, 0, 0, logger)
+
+    # divergence rule (divergence.py): a run that diverges after a healthy phase is reported at its
+    # last end-of-epoch checkpoint before the onset, evaluated here and logged with prediverge: true
+    div_path = out_dir / DIVERGENCE_FILE
+    diverged = json.loads(div_path.read_text()) if div_path.exists() else None
+    monitor = DivergenceMonitor(**RULE)
+    if args.resume and diverged is None:
+        monitor = replay(read_jsonl(out_dir / "logs" / "train.jsonl"), read_jsonl(out_dir / "logs" / "diag.jsonl"))
+
+    def on_divergence() -> dict:
+        v = verdict(monitor, steps_per_epoch, RULE)
+        ep = v["report_epoch"]
+        print(f"  ⚠ DIVERGENCE: onset at step {v['onset_step']:,} ({v['reason']}); "
+              + (f"reported at epoch {ep}" if ep else "no healthy epoch before it, reported at its final epoch"),
+              flush=True)
+        path = out_dir / f"backbone_ep{ep:03d}.pt" if ep else None
+        if path is not None and not path.exists():
+            v["missing_checkpoint"] = True
+            print(f"  ⚠ {path.name} is missing: the pre-divergence epoch cannot be evaluated", flush=True)
+        elif path is not None and not any(r["epoch"] == ep for r in read_jsonl(out_dir / "logs" / "downstream.jsonl")):
+            enc = load_backbone(path, device)
+            downstream(enc, tokenizer, cfg, device, ep, ep * steps_per_epoch, logger, prediverge=True)
+            del enc
+        v["stopped"] = bool(lg.get("stop_on_divergence", False))
+        div_path.write_text(json.dumps(v, indent=2) + "\n")
+        return v
+
+    if lg.get("divergence", True) and diverged is None and monitor.onset is not None:
+        diverged = on_divergence()        # confirmed in the logs, but the run stopped before handling it
+    if diverged and diverged.get("stopped"):
+        print(f"Stopped at the divergence recorded in {div_path}; nothing to train.")
+        return
+    check_divergence = lg.get("divergence", True) and diverged is None
 
     model.train()
+    stop = False
     for epoch in range(start_epoch, o["epochs"]):
         train_loader.batch_sampler.set_epoch(epoch)
         acc, n_acc, n_tok, t0 = defaultdict(float), 0, 0, time.time()
@@ -422,6 +477,8 @@ def main():
                 if not math.isfinite(rec["loss"]):
                     raise FloatingPointError(f"non-finite loss at step {step}: {rec}")
                 logger.write("train", rec)
+                if check_divergence:
+                    monitor.grad(step, rec["grad_norm"])
                 extra = "".join(f"  {k} {rec[k]:.4f}" for k in ("energy_score", "disp_ratio", "mlm_acc", "sbo_acc", "disc_acc",
                                                                   "latent_loss", "inv_loss", "on_diag")
                                 if k in rec)
@@ -441,6 +498,16 @@ def main():
                           "backbone_sent/cos", "cd/centroid_gap_hi", "cd/bb_alt_spread_rel") if k in stats]
                 print("  [diag] " + "  ".join(parts) + ("  ⚠ POSSIBLE COLLAPSE" if stats["collapse_flag"] else ""),
                       flush=True)
+                if check_divergence and monitor.diag(step, stats.get("backbone_sent/cos"),
+                                                     stats.get("backbone_sent/eff_rank")):
+                    diverged, check_divergence = on_divergence(), False
+                    model.train()
+                    if diverged["stopped"]:
+                        stop = True
+                        break
+
+        if stop:
+            break
 
         # ── end of epoch ──
         ep = epoch + 1
@@ -451,14 +518,21 @@ def main():
         tmp = ckpt_path.with_suffix(".tmp")     # write-then-rename: never leave a half-written last.pt
         torch.save(dict(model=model.state_dict(), opt=opt.state_dict(), epoch=ep, step=step, cfg=cfg), tmp)
         tmp.replace(ckpt_path)
-        if ep % cfg["eval"]["every_epochs"] == 0 or ep == o["epochs"]:
+        evaluated = ep % cfg["eval"]["every_epochs"] == 0 or ep == o["epochs"]
+        if evaluated or lg.get("backbone_every_epoch", True):   # every epoch: a pre-divergence checkpoint exists
             save_backbone(model, cfg, ep, out_dir / f"backbone_ep{ep:03d}.pt")
             if probe is not None:     # per-probe centroid metrics, for paired comparisons across models
                 _, units = centroid_stats(model, probe, device, amp_dtype, return_units=True, **cd_kw)
                 torch.save(dict(units=units, epoch=ep, step=step), out_dir / f"centroid_ep{ep:03d}.pt")
-            downstream(model, tokenizer, cfg, device, ep, step, logger)
-            model.train()
+            if monitor.pending is None:     # keep everything while a divergence may be underway
+                prune_backbones(out_dir, cfg, lg.get("keep_backbones", 2),
+                                protect={diverged["report_epoch"]} if diverged else ())
+        if evaluated:
+            downstream(model.backbone(cfg["eval"]["encoder"]), tokenizer, cfg, device, ep, step, logger)
+        model.train()
 
+    if stop:
+        print(f"Stopped after the divergence (logging.stop_on_divergence); see {div_path}")
     print(f"Finished. Logs in {out_dir / 'logs'}  —  plot with: python plot_diagnostics.py {out_dir}")
 
 

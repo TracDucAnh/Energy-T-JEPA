@@ -108,6 +108,12 @@ logging:
   centroid_probes: 1024     # centroid-degeneracy probe set (centroid.py); 0 disables it
   centroid_alternatives: 8  # plausible completions per probe, proposed by the oracle MLM
   centroid_oracle: bert-base-uncased   # frozen pretrained MLM, used ONLY to build the probe set
+  backbone_every_epoch: true  # save backbone_epXXX.pt (+ centroid units) every epoch; older non-evaluated
+                            # ones are deleted except the last keep_backbones and the pre-divergence one
+  keep_backbones: 2
+  divergence: true          # divergence rule (divergence.py): when a healthy run diverges, write divergence.json
+                            # and evaluate its last checkpoint before the onset (downstream.jsonl, prediverge: true)
+  stop_on_divergence: false # stop training once the divergence is confirmed (the run counts as finished)
 
 eval:
   every_epochs: 10          # frozen-backbone downstream eval → logs/downstream.jsonl
