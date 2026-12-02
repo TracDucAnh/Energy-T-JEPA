@@ -52,10 +52,10 @@ PANELS = [  # (arm, title, subtitle), row-major on the 2 × 5 canvas
     ("barlow_twins", "Barlow Twins", "joint embedding"),
     ("naive_tjepa", "Naive T-JEPA", "I-JEPA-style"),
     ("mse_topk", "T-JEPA MSE (ours)", "top-8, squared error"),
-    ("energy_topk", "Energy T-JEPA (ours)", "top-8, β = 1, K = 4"),
+    ("energy_topk_K16b15", "Energy T-JEPA (ours)", "top-8, β = 1.5, K = 16"),   # the configuration of the tables
 ]
 LADDER = {"d2v": "Data2vec", "naive_tjepa": "Naive T-JEPA",            # the 2 × 2 canvas, row-major,
-          "mse_topk": "T-JEPA MSE top-8", "energy_topk": "Energy T-JEPA top-8"}   # with one-line titles
+          "mse_topk": "T-JEPA MSE top-8", "energy_topk_K16b15": "Energy T-JEPA top-8"}   # with one-line titles
 # canvas geometry in inches and font sizes in pt. The 2 × 5 canvas (~15 in) is printed at text
 # width (~7 in, scale ≈ 0.47); the 2 × 2 canvas (~6.6 in square) at column width (~3.3 in, scale ≈ 0.5):
 # printed sizes ≈ 8–9 pt titles, 7 pt statistics. `square`: the canvas is as tall as it is wide, the

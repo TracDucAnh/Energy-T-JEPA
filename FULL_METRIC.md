@@ -142,8 +142,8 @@ results/full_metric_<N>/            KẾT QUẢ
 ├── paired_tests.md                 mọi kiểm định ghép cặp, theo từng task
 ├── downstream_tables.md            3 bảng downstream (token · GLUE · QA)
 ├── fig_masking.png                 mỗi task: từng biến thể JEPA ở 25% (●) và 40% (▲)
-├── fig_points_{tokens,sentences}.{png,pdf}   point cloud 2×5 ở mức che mặc định: BERT, SpanBERT, ELECTRA (discriminator), data2vec, BootBERT, VICReg, Barlow Twins, Naive T-JEPA, T-JEPA MSE, Energy T-JEPA
-├── fig_points_{tokens,sentences}_2x2.{png,pdf}   2×2: data2vec → Naive T-JEPA → T-JEPA MSE top-8 → Energy T-JEPA top-8
+├── fig_points_{tokens,sentences}.{png,pdf}   point cloud 2×5 ở mức che mặc định: BERT, SpanBERT, ELECTRA (discriminator), Data2vec, BootBERT, VICReg, Barlow Twins, Naive T-JEPA, T-JEPA MSE, Energy T-JEPA (K = 16, β = 1,5: cấu hình của bảng)
+├── fig_points_{tokens,sentences}_2x2.{png,pdf}   2×2: Data2vec → Naive T-JEPA → T-JEPA MSE top-8 → Energy T-JEPA top-8 (K = 16, β = 1,5)
 │                                   (cụm bị collapse: khoanh nét đứt + ô phóng to ghi hệ số zoom)
 ├── default_masking/                báo cáo kiểu scale cho các nhánh mặc định:
 │                                   lưới 2×2, tiêu chí centroid C1–C4, so với baseline, hình centroid
