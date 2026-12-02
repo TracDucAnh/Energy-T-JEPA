@@ -5,8 +5,8 @@
 # (MLM: BERT, SpanBERT; latent prediction: data2vec, BootBERT; joint embedding: VICReg,
 # Barlow Twins), and the mechanism test of centroid degeneracy.
 #
-#   python analyze_scale.py preds  --run_dir runs/scale_1M   # GPU: per-unit test outcomes
-#   python analyze_scale.py report --run_dir runs/scale_1M   # CPU: figures + report.md
+#   python src/analyze_scale.py preds  --run_dir runs/scale_1M   # GPU: per-unit test outcomes
+#   python src/analyze_scale.py report --run_dir runs/scale_1M   # CPU: figures + report.md
 #
 # report writes to <run_dir>/report/:
 #   fig_grid_training.png       val loss terms and representation diagnostics over training (2×2 grid)

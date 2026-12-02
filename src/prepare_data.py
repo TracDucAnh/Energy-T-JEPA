@@ -9,7 +9,7 @@
 #   {split}_offsets.npy  int64   [N+1]  sentence i = ids[offsets[i]:offsets[i+1]]
 #   meta.json
 #
-#   python prepare_data.py --out_dir data/c4_sentences
+#   python src/prepare_data.py --out_dir data/c4_sentences
 # ─────────────────────────────────────────────────────────────────────────────
 
 from __future__ import annotations

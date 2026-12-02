@@ -24,21 +24,21 @@
 # Default sweep: K = 8, 16, 32 (+ the imported K = 4 and MSE). Cost grows with K (K predictor
 # passes per step; the auto gradient accumulation keeps the effective batch at 1024).
 #
-#   bash run_ablation.sh                                          # K sweep, GPU 0
-#   GPUS=0,1,2 bash run_ablation.sh                               # one K per GPU
-#   ARMS="energy_K4_beta0.5 energy_K4_beta1.5" bash run_ablation.sh   # more arms, same folders
-#   ANALYZE_ONLY=1 bash run_ablation.sh                           # report only
+#   bash scripts/run_ablation.sh                                          # K sweep, GPU 0
+#   GPUS=0,1,2 bash scripts/run_ablation.sh                               # one K per GPU
+#   ARMS="energy_K4_beta0.5 energy_K4_beta1.5" bash scripts/run_ablation.sh   # more arms, same folders
+#   ANALYZE_ONLY=1 bash scripts/run_ablation.sh                           # report only
 #
 # Folders: checkpoints in $CKPT_DIR (runs/ablation_1M), results in $RESULTS_DIR
 # (results/ablation_1M: report.md with downstream tables, paired tests vs energy_K4,
 # mechanism and cost; fig_ablation_*.png; logs/<arm>/; run_info.txt). See ABLATION.md.
 # ─────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."   # the repository root: configs/, data/, runs/, results/
 
 STUDY=ablation
 DEFAULT_ARMS="energy_K32 energy_K16 energy_K8 energy_K4 mse_topk"   # longest first
-source study_lib.sh   # budget (NUM_TRAIN_SENTENCES, EPOCHS, BATCH_SIZE…), folders, work queue, run_study
+source scripts/study_lib.sh   # budget (NUM_TRAIN_SENTENCES, EPOCHS, BATCH_SIZE…), folders, work queue, run_study
 
 SOURCE_DIR=${SOURCE_DIR:-runs/scale_$SCALE}   # finished scale run the reference arms come from
 REFERENCE=energy_K4
@@ -86,13 +86,13 @@ analyze() {
   local first_gpu=${GPUS%%,*}
   mkdir -p "$RESULTS_DIR"
   log "paired-test predictions (5 head seeds; imported arms reuse theirs)"
-  CUDA_VISIBLE_DEVICES=$first_gpu $PYTHON analyze_ablation.py preds --run_dir "$CKPT_DIR" --epoch "$EPOCHS" \
+  CUDA_VISIBLE_DEVICES=$first_gpu $PYTHON src/analyze_ablation.py preds --run_dir "$CKPT_DIR" --epoch "$EPOCHS" \
     --arms "${ARMS[@]}"
   log "report → $RESULTS_DIR/report.md"
-  $PYTHON analyze_ablation.py report --run_dir "$CKPT_DIR" --epoch "$EPOCHS" --reference "$REFERENCE" \
+  $PYTHON src/analyze_ablation.py report --run_dir "$CKPT_DIR" --epoch "$EPOCHS" --reference "$REFERENCE" \
     --arms "${ARMS[@]}" --out_dir "$RESULTS_DIR"
   save_logs_and_info
   log "all results in $RESULTS_DIR (checkpoints stay in $CKPT_DIR)"
 }
 
-run_study run_ablation.sh
+run_study scripts/run_ablation.sh

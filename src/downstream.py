@@ -26,7 +26,7 @@
 # MCC/Spearman/F1-type spans) and `n_test`. With return_units=True it also returns the
 # per-unit outcomes (example, sentence or question) used for paired tests.
 #
-#   python downstream.py --ckpt runs/ema/backbone_ep030.pt
+#   python src/downstream.py --ckpt runs/ema/backbone_ep030.pt
 # ─────────────────────────────────────────────────────────────────────────────
 
 from __future__ import annotations

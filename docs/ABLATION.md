@@ -18,15 +18,15 @@
 ## 2. Chạy
 
 ```bash
-bash run_ablation.sh                        # quét mặc định K = 8, 16, 32 trên GPU 0
-GPUS=0,1,2 bash run_ablation.sh             # mỗi GPU một nhánh (hàng đợi tự chia)
-nohup env GPUS=0,1,2 bash run_ablation.sh > ablation.log 2>&1 &   # chạy nền
-ARMS="energy_K4_beta0.5 energy_K4_beta1.5" bash run_ablation.sh  # thêm nhánh vào cùng thư mục
-ANALYZE_ONLY=1 bash run_ablation.sh         # chỉ làm lại báo cáo
+bash scripts/run_ablation.sh                        # quét mặc định K = 8, 16, 32 trên GPU 0
+GPUS=0,1,2 bash scripts/run_ablation.sh             # mỗi GPU một nhánh (hàng đợi tự chia)
+nohup env GPUS=0,1,2 bash scripts/run_ablation.sh > ablation.log 2>&1 &   # chạy nền
+ARMS="energy_K4_beta0.5 energy_K4_beta1.5" bash scripts/run_ablation.sh  # thêm nhánh vào cùng thư mục
+ANALYZE_ONLY=1 bash scripts/run_ablation.sh         # chỉ làm lại báo cáo
 ```
 
 - Chạy lại cùng lệnh sẽ **chạy tiếp** từ chỗ dừng: nhánh đã xong được bỏ qua, nhánh dở dang chạy tiếp từ `last.pt`.
-- **Nhiều máy:** dùng chung `runs/ablation_1M` (NFS) thì chạy cùng lệnh trên mỗi máy. Nếu không dùng chung ổ: `NUM_NODES=2 NODE_RANK=0|1 …`, rồi gom các thư mục `runs/ablation_1M/<arm>/` về một máy và chạy `ANALYZE_ONLY=1 bash run_ablation.sh`.
+- **Nhiều máy:** dùng chung `runs/ablation_1M` (NFS) thì chạy cùng lệnh trên mỗi máy. Nếu không dùng chung ổ: `NUM_NODES=2 NODE_RANK=0|1 …`, rồi gom các thư mục `runs/ablation_1M/<arm>/` về một máy và chạy `ANALYZE_ONLY=1 bash scripts/run_ablation.sh`.
 - **Các biến budget** (`NUM_TRAIN_SENTENCES`, `EPOCHS`, `BATCH_SIZE`, `GRAD_ACCUM`, `EVAL_EVERY`), cũng như `GPUS`, `CKPT_DIR`, `RESULTS_DIR`, `EXTRA`, nằm trong `study_lib.sh` và dùng chung với `run_scale.sh`. Mỗi biến đổi được qua biến môi trường.
 - **Báo cáo chỉ gồm các nhánh của lần chạy đó.** Báo cáo luôn có `energy_K4` và `mse_topk` (tự thêm vào `ARMS`), cộng với các nhánh trong `ARMS`. Ví dụ chạy riêng các nhánh β thì báo cáo **không có** quét K, và báo cáo mới ghi đè báo cáo cũ. Muốn một báo cáo đầy đủ thì chạy lại `ANALYZE_ONLY=1` với `ARMS` gồm mọi nhánh, ví dụ `ARMS="energy_K8 energy_K16 energy_K32 energy_K4_beta0.5 energy_K4_beta1.5"`.
 

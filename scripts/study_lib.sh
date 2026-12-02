@@ -31,6 +31,7 @@ NODE_RANK=${NODE_RANK:-0}
 ANALYZE_ONLY=${ANALYZE_ONLY:-0}
 EXTRA=${EXTRA:-}
 PYTHON=${PYTHON:-python}
+export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"   # the modules (src/), also for inline python
 # CPU threads per training process. PyTorch/OpenMP default to one thread per core (128 on a big
 # node), and those threads busy-wait: 4 arms then saturate the machine although training runs on the
 # GPU. The data-loader workers are separate processes (data.num_workers) and are not affected.
@@ -101,7 +102,7 @@ worker() {
     mkdir -p "$CKPT_DIR/$arm"
     log "[$arm] GPU $gpu: training (log $CKPT_DIR/$arm/train.log)"
     # shellcheck disable=SC2046  # word splitting of the override lists is intended
-    if CUDA_VISIBLE_DEVICES=$gpu $PYTHON pretrain.py --setting ema \
+    if CUDA_VISIBLE_DEVICES=$gpu $PYTHON src/pretrain.py --setting ema \
          --out_dir "$CKPT_DIR/$arm" --resume \
          --set $COMMON $(arm_overrides "$arm") $EXTRA >> "$CKPT_DIR/$arm/train.log" 2>&1; then
       log "[$arm] GPU $gpu: done"
@@ -131,11 +132,11 @@ build_once() {
 
 prepare_corpus() {
   log "preparing a $NUM_TRAIN_SENTENCES-sentence corpus in $DATA_DIR"
-  $PYTHON prepare_data.py --out_dir "$DATA_DIR" --num_train "$NUM_TRAIN_SENTENCES"
+  $PYTHON src/prepare_data.py --out_dir "$DATA_DIR" --num_train "$NUM_TRAIN_SENTENCES"
 }
 
 prepare_probe() {   # centroid-degeneracy probe set (needs the oracle MLM once)
-  CUDA_VISIBLE_DEVICES=${GPUS%%,*} $PYTHON centroid.py build --data_dir "$DATA_DIR"
+  CUDA_VISIBLE_DEVICES=${GPUS%%,*} $PYTHON src/centroid.py build --data_dir "$DATA_DIR"
 }
 
 prepare_cache() {

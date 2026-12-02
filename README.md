@@ -1,7 +1,7 @@
 # Energy T-JEPA
 
 Baseline tối giản cho đề xuất *"From Centroids to Distributions: Replacing the Squared-Error
-Objective in Text JEPA"* ([Energy-T-JEPA.tex](Energy-T-JEPA.tex)).
+Objective in Text JEPA"* ([docs/Energy-T-JEPA.tex](docs/Energy-T-JEPA.tex)).
 
 Kiến trúc T-JEPA (mặc định):
 
@@ -37,34 +37,79 @@ Các run 30 epoch `ema` và `ema_beta2` trong `modal_runs/results/` dùng đúng
 
 ## Cấu trúc
 
+Mọi lệnh chạy **từ thư mục gốc của repo**. Các script trong `scripts/` tự `cd` về gốc và đưa `src/` vào
+`PYTHONPATH`. Khi gọi tay `python src/<file>.py …`, Python tự thấy các module cùng thư mục `src/`.
+
 ```
-configs/default.yaml   toàn bộ hyper-parameter (chung cho 2 setting)
-prepare_data.py        ~1M câu tiếng Anh từ C4 → tokenize sẵn (.npy)
-data.py                dataset, length-grouped sampler, span-mask collator
+README.md  requirements.txt
+configs/default.yaml   toàn bộ hyper-parameter
+src/                   mã Python (phẳng: các module import lẫn nhau theo tên)
+scripts/               các study (run_*.sh, study_lib.sh) và make_figures.sh
+docs/                  tài liệu từng study, đề cương (.tex), ảnh kiến trúc
+paper/                 các file .tex của paper (gitignore)
+modal_runs/app.py      chạy trên Modal (gitignore)
+data/ runs/ results/ fonts/   dữ liệu, checkpoint, kết quả, font Times New Roman (gitignore)
+```
+
+**src/**, theo vai trò:
+
+```
+# mô hình và huấn luyện
 tjepa.py               EnergyTJEPA: encoders + NoisyPredictor (ε) + EMA
 energy_loss.py         energy_score()
-diagnostics.py         chẩn đoán collapse (eval mode, câu + mask + noise cố định)
-pretrain.py            stage 1 (+ gọi stage 2 mỗi 10 epoch)
-downstream.py          stage 2: freeze backbone, train head 5 epoch
-plot_diagnostics.py    vẽ các đường diagnostics / downstream theo thời gian (nhiều run)
-analyze_run.py         3 hình phân tích cho 1 run: loss, downstream, biểu diễn
-compare_runs.py        so sánh các run khác nhau một setting (vd. K = 4 vs 8): 3 hình + bảng
-paired_test.py         kiểm định McNemar (cặp, cùng tập test) giữa 2 backbone, nhiều head seed
-baselines.py           baseline BERT, SpanBERT, ELECTRA, BootBERT, VICReg, Barlow Twins trên cùng backbone BERT-base → BASELINES.md
+baselines.py           BERT, SpanBERT, ELECTRA, BootBERT, VICReg, Barlow Twins trên cùng BERT-base → docs/BASELINES.md
 lamb.py                optimizer LAMB chép từ ltgoslo/boot-bert (chỉ BootBERT dùng, recipe gốc)
-divergence.py          quy tắc phân kỳ định trước: onset, epoch báo cáo (checkpoint cuối trước onset)
+data.py                dataset, length-grouped sampler, span-mask collator
+prepare_data.py        câu tiếng Anh từ C4 → tokenize sẵn (.npy)
+pretrain.py            stage 1 (+ gọi stage 2 mỗi 10 epoch)
+# đánh giá và chẩn đoán
+downstream.py          stage 2: freeze backbone, train head (POS, NER, GLUE, SQuAD)
+paired_test.py         kiểm định ghép cặp (McNemar / bootstrap) giữa 2 backbone, nhiều head seed
+diagnostics.py         chẩn đoán collapse (eval mode, câu + mask + noise cố định)
 centroid.py            tập probe (oracle MLM) và các chỉ số centroid degeneracy
-study_lib.sh           phần chung của các study: budget, thư mục, hàng đợi GPU, dữ liệu, bảng nhánh, lấy lại nhánh đã xong
-run_scale.sh           thí nghiệm scale: 12 nhánh cùng budget (NUM_TRAIN_SENTENCES mặc định 10M, 30 epoch, 128 token, batch 1024) → SCALE.md
-analyze_scale.py       báo cáo: benchmark, kiểm định ghép cặp, lưới 2×2, cơ chế centroid (tiêu chí C1–C4), so với baseline
-run_full_metric.sh     mọi baseline + mọi biến thể T-JEPA (che 25% và 40%; Energy K,β = 4,1 · 16,1.5 · 16,1.2 · 8,1.2) cùng budget → FULL_METRIC.md
-analyze_full_metric.py báo cáo full-metric: bảng downstream, kiểm định ghép cặp theo họ, cơ chế, hình mức che
-run_ablation.sh        ablation Energy T-JEPA (K = 8, 16, 32, …) cùng budget, nhập lại MSE/Energy K=4 từ scale → ABLATION.md
-analyze_ablation.py    báo cáo ablation: bảng downstream, kiểm định ghép cặp với K=4, chọn setting, cơ chế, chi phí
-collect_downstream.py  bảng markdown kết quả downstream ở epoch cuối: token (POS, NER), GLUE, QA (SQuAD)
-plot_small_scale.py    hình appendix 1M từ log (không cần GPU): động học downstream + collapse, centroid MSE vs Energy
-plot_point_clouds.py   point cloud 2×5 (token + câu): 7 baseline, Naive T-JEPA, T-JEPA MSE và Energy T-JEPA (ours)
+divergence.py          quy tắc phân kỳ định trước: onset, epoch báo cáo (checkpoint cuối trước onset)
+# báo cáo của các study
+analyze_run.py         hình cho 1 run + phần dùng chung của mọi hình (font, kích thước in, finish)
+compare_runs.py        so sánh nhiều run khác nhau một setting
+plot_diagnostics.py    diagnostics / downstream theo thời gian (nhiều run)
+collect_downstream.py  bảng markdown kết quả downstream ở epoch cuối
+analyze_scale.py       study scale: benchmark, kiểm định ghép cặp, lưới 2×2, cơ chế centroid, so với baseline
+analyze_full_metric.py study full-metric: bảng downstream, kiểm định theo họ, cơ chế, hình mức che
+analyze_ablation.py    study ablation: bảng downstream, kiểm định với K=4, chọn setting, cơ chế, chi phí
+analyze_extra.py       ablation bổ sung (noise, predictor, seed) → docs/ABLATIONS_EXTRA.md
+# hình của paper (CPU, từ kết quả đã có; chạy hết bằng scripts/make_figures.sh)
+plot_main_results.py   Δ so với BERT (paired CI) và centroid theo thời gian, 10M
+plot_divergence.py     phân kỳ của VICReg / Barlow Twins (appendix)
+plot_ablations.py      cơ chế (K, β, độ mơ hồ), merge ở mức encoder, chi phí
+plot_small_scale.py    appendix 1M: động học downstream + collapse, centroid MSE vs Energy
+plot_point_clouds.py   point cloud 2×5 (GPU: cần checkpoint)
+sphere_embeddings.py   embedding thật cho hình khối cầu (GPU)
+plot_sphere.py         hình khối cầu (CPU, từ file .npz của sphere_embeddings.py)
+qualitative_neighbors.py  ví dụ định tính: completion gần nhất của đầu ra predictor (GPU)
 ```
+
+**scripts/**:
+
+```
+study_lib.sh           phần chung: budget, thư mục, hàng đợi GPU, dữ liệu, bảng nhánh, lấy lại nhánh đã xong
+run_scale.sh           study scale (12 nhánh cùng budget) → docs/SCALE.md
+run_full_metric.sh     mọi baseline + mọi biến thể T-JEPA (che 25% và 40%) → docs/FULL_METRIC.md
+run_ablation.sh        ablation K, β của Energy T-JEPA → docs/ABLATION.md
+run_ablation_extra.sh  ablation bổ sung: noise, linear head, seed → docs/ABLATIONS_EXTRA.md
+make_figures.sh        vẽ lại mọi hình của paper và gom PDF cho Overleaf (xem dưới)
+```
+
+## Vẽ lại hình của paper
+
+```bash
+bash scripts/make_figures.sh            # mọi hình trừ khối cầu, vài phút, chỉ CPU
+SPHERE=1 bash scripts/make_figures.sh   # thêm hình khối cầu (CPU nặng, khoảng 5-10 phút)
+```
+
+Hình nằm trong `results/paper_figures/{main,ablations,small_scale,sphere}/`. Các PDF mà `paper/*.tex` dùng
+được chép vào `results/paper_figures/overleaf/`, sẵn để upload lên thư mục `figure/` trên Overleaf. Đường dẫn
+kết quả đầu vào đổi được qua biến môi trường (`RUN_10M`, `RUN_1M`, `ABL_1M`, `DIV_LOGS`, `SPHERE_NPZ`): xem đầu
+file `scripts/make_figures.sh`.
 
 ## Chạy
 
@@ -72,19 +117,19 @@ plot_point_clouds.py   point cloud 2×5 (token + câu): 7 baseline, Naive T-JEPA
 pip install -r requirements.txt
 
 # 0. dữ liệu: 1M câu train + 20k câu val (stream C4, khoảng 10 phút)
-python prepare_data.py --out_dir data/c4_sentences
+python src/prepare_data.py --out_dir data/c4_sentences
 
 # 1. kiểm tra batch size vừa GPU (worst case: mọi câu dài bằng câu dài nhất của corpus, tối đa max_length=128)
-python pretrain.py --setting ema --probe_memory
+python src/pretrain.py --setting ema --probe_memory
 
 # 2. stage 1 + stage 2 định kỳ (30 epoch, eval mỗi 10 epoch, head 5 epoch)
-python pretrain.py --setting ema
-python pretrain.py --setting ema --resume          # chạy tiếp từ runs/ema/last.pt
+python src/pretrain.py --setting ema
+python src/pretrain.py --setting ema --resume          # chạy tiếp từ runs/ema/last.pt
 
 # 3. vẽ
-python analyze_run.py runs/ema                     # → runs/ema/figures/fig_{loss,downstream,representation}.png
-python plot_diagnostics.py runs/ema runs/ema_beta2 --out diagnostics.png
-python compare_runs.py runs/ema:β=1 runs/ema_beta2:β=2 --out_dir figures/beta1_vs_beta2
+python src/analyze_run.py runs/ema                     # → runs/ema/figures/fig_{loss,downstream,representation}.png
+python src/plot_diagnostics.py runs/ema runs/ema_beta2 --out diagnostics.png
+python src/compare_runs.py runs/ema:β=1 runs/ema_beta2:β=2 --out_dir figures/beta1_vs_beta2
 ```
 
 Đổi hyper-parameter mà không sửa file: `--set optim.batch_size=640 loss.beta=0.5 eval.head=mlp`.
@@ -94,7 +139,7 @@ python compare_runs.py runs/ema:β=1 runs/ema_beta2:β=2 --out_dir figures/beta1
 ### Stage 2 riêng lẻ
 
 ```bash
-python downstream.py --ckpt runs/ema/backbone_ep030.pt --out results.jsonl
+python src/downstream.py --ckpt runs/ema/backbone_ep030.pt --out results.jsonl
 ```
 
 **Mức sàn = chance**: `chance_acc` là độ chính xác khi luôn đoán lớp phổ biến nhất trên tập test

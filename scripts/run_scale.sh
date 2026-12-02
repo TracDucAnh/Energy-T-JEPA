@@ -41,27 +41,27 @@
 #
 # Parallelism: every GPU runs a worker that takes the next free arm from a shared queue
 # (claims are atomic directories in $CKPT_DIR/.claims), so arms are load-balanced over GPUs.
-#   bash run_scale.sh                            # 1 machine, GPU 0
-#   GPUS=0,1,2,3 bash run_scale.sh               # 1 machine, 4 GPUs
+#   bash scripts/run_scale.sh                            # 1 machine, GPU 0
+#   GPUS=0,1,2,3 bash scripts/run_scale.sh               # 1 machine, 4 GPUs
 #   # several machines sharing $CKPT_DIR (NFS…): run the same command on each machine
 #   # several machines WITHOUT a shared filesystem: split the arms statically
-#   NUM_NODES=2 NODE_RANK=0 GPUS=0,1,2,3 bash run_scale.sh   # machine A
-#   NUM_NODES=2 NODE_RANK=1 GPUS=0,1,2,3 bash run_scale.sh   # machine B
-#   # …then copy every runs/scale_<N>/<arm>/ to one machine: ANALYZE_ONLY=1 bash run_scale.sh
+#   NUM_NODES=2 NODE_RANK=0 GPUS=0,1,2,3 bash scripts/run_scale.sh   # machine A
+#   NUM_NODES=2 NODE_RANK=1 GPUS=0,1,2,3 bash scripts/run_scale.sh   # machine B
+#   # …then copy every runs/scale_<N>/<arm>/ to one machine: ANALYZE_ONLY=1 bash scripts/run_scale.sh
 #
-#   NUM_TRAIN_SENTENCES=1000000 bash run_scale.sh   # 1M sentences, same for all arms → runs/scale_1M, results/scale_1M
-#   ARMS="energy_topk mse_topk" bash run_scale.sh   # only some arms
-#   CKPT_DIR=/scratch/ckpt RESULTS_DIR=results/run1 bash run_scale.sh   # other folders
+#   NUM_TRAIN_SENTENCES=1000000 bash scripts/run_scale.sh   # 1M sentences, same for all arms → runs/scale_1M, results/scale_1M
+#   ARMS="energy_topk mse_topk" bash scripts/run_scale.sh   # only some arms
+#   CKPT_DIR=/scratch/ckpt RESULTS_DIR=results/run1 bash scripts/run_scale.sh   # other folders
 # ─────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."   # the repository root: configs/, data/, runs/, results/
 
 STUDY=scale
 # longest arms first (energy score: K = 4 predictor passes; BootBERT: teacher + decoder; VICReg / Barlow
 # Twins: two encoder passes)
 DEFAULT_ARMS="energy_topk energy_last bootbert vicreg barlow_twins electra spanbert mse_topk mse_last naive_tjepa d2v \
 bert_mlm"
-source study_lib.sh   # budget (NUM_TRAIN_SENTENCES, EPOCHS, BATCH_SIZE…), folders, work queue, run_study
+source scripts/study_lib.sh   # budget (NUM_TRAIN_SENTENCES, EPOCHS, BATCH_SIZE…), folders, work queue, run_study
 
 arm_overrides() { scale_arm_overrides "$1"; }   # the arm table lives in study_lib.sh
 
@@ -70,15 +70,15 @@ analyze() {
   local first_gpu=${GPUS%%,*}
   mkdir -p "$RESULTS_DIR"
   log "point clouds → $RESULTS_DIR"
-  CUDA_VISIBLE_DEVICES=$first_gpu $PYTHON plot_point_clouds.py --run_dir "$CKPT_DIR" --epoch "$EPOCHS" \
+  CUDA_VISIBLE_DEVICES=$first_gpu $PYTHON src/plot_point_clouds.py --run_dir "$CKPT_DIR" --epoch "$EPOCHS" \
     --out_dir "$RESULTS_DIR"
   log "downstream tables → $RESULTS_DIR/downstream_tables.md"
-  $PYTHON collect_downstream.py --run_dir "$CKPT_DIR" --epoch "$EPOCHS" --out "$RESULTS_DIR/downstream_tables.md"
+  $PYTHON src/collect_downstream.py --run_dir "$CKPT_DIR" --epoch "$EPOCHS" --out "$RESULTS_DIR/downstream_tables.md"
   log "paired tests, centroid mechanism, comparisons → $RESULTS_DIR/report.md"
-  CUDA_VISIBLE_DEVICES=$first_gpu $PYTHON analyze_scale.py preds --run_dir "$CKPT_DIR" --epoch "$EPOCHS"
-  $PYTHON analyze_scale.py report --run_dir "$CKPT_DIR" --epoch "$EPOCHS" --out_dir "$RESULTS_DIR"
+  CUDA_VISIBLE_DEVICES=$first_gpu $PYTHON src/analyze_scale.py preds --run_dir "$CKPT_DIR" --epoch "$EPOCHS"
+  $PYTHON src/analyze_scale.py report --run_dir "$CKPT_DIR" --epoch "$EPOCHS" --out_dir "$RESULTS_DIR"
   save_logs_and_info
   log "all results in $RESULTS_DIR (checkpoints stay in $CKPT_DIR)"
 }
 
-run_study run_scale.sh
+run_study scripts/run_scale.sh

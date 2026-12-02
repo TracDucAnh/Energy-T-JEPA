@@ -10,7 +10,7 @@
 # Drawn at the printed width (analyze_run.TEXT_W), Times New Roman, no figure title (the caption
 # carries it).
 #
-#   python plot_small_scale.py --logs_dir runs/full_metric_1M          # <arm>/logs/*.jsonl or <arm>/*.jsonl
+#   python src/plot_small_scale.py --logs_dir runs/full_metric_1M          # <arm>/logs/*.jsonl or <arm>/*.jsonl
 # ─────────────────────────────────────────────────────────────────────────────
 
 from __future__ import annotations
@@ -59,6 +59,8 @@ def fig_dynamics(root: Path, out: Path):
             draw(axes[0], arm, [r["epoch"] for r in down], [100 * glue_avg(r) for r in down], markers=True)
             draw(axes[1], arm, [r["epoch"] for r in down], [100 * r["pos/test_score"] for r in down], markers=True)
             untrained = untrained or next((r for r in down if r["epoch"] == 0), None)
+        if arm == "bootbert":                       # legend columns by family: MLM · latent · joint + naive · ours
+            axes[0].plot([], [], ls="", label=" ")
         for ax, key in ((axes[2], "backbone_sent/eff_rank"), (axes[3], "backbone_sent/cos")):
             x, y = col(diag, key)
             if x:
@@ -71,7 +73,7 @@ def fig_dynamics(root: Path, out: Path):
     style(axes[2], "(c) Effective rank", xlabel="epoch")
     style(axes[3], "(d) Mean pairwise cosine", xlabel="epoch")
     axes[3].set_ylim(0, 1.03)
-    finish(fig, out, legend_from=axes[0])
+    finish(fig, out, legend_from=axes[0], ncol=4, spread=True)   # 11 entries spread over the width
 
 
 def fig_centroid(root: Path, out: Path):

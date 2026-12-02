@@ -6,7 +6,7 @@
 #   cmp_downstream.png      accuracy per task (± 95% CI) and the difference
 # plus a Markdown summary table on stdout.
 #
-#   python compare_runs.py runs/ema:K=4 runs/ema_K8:K=8 --out_dir figures/k4_vs_k8
+#   python src/compare_runs.py runs/ema:K=4 runs/ema_K8:K=8 --out_dir figures/k4_vs_k8
 # ─────────────────────────────────────────────────────────────────────────────
 
 from __future__ import annotations

@@ -10,7 +10,7 @@
 # "Random initialization" is the epoch-0 evaluation (eval.at_start) of the untrained backbone,
 # the shared starting point of the T-JEPA arms. All scores ×100; best trained model in bold.
 #
-#   python collect_downstream.py --run_dir runs/scale_1M        # run automatically by run_scale.sh
+#   python src/collect_downstream.py --run_dir runs/scale_1M        # run automatically by run_scale.sh
 #   → <run_dir>/report/downstream_tables.md
 # ─────────────────────────────────────────────────────────────────────────────
 

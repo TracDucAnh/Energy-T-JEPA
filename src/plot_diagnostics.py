@@ -3,7 +3,7 @@
 # Plot loss, collapse diagnostics and downstream accuracy over time for one or
 # more runs (color = run, line style = metric inside a panel).
 #
-#   python plot_diagnostics.py runs/ema runs/ema_beta2 --out diagnostics.png
+#   python src/plot_diagnostics.py runs/ema runs/ema_beta2 --out diagnostics.png
 # ─────────────────────────────────────────────────────────────────────────────
 
 from __future__ import annotations

@@ -25,7 +25,7 @@
 # Every metric is also reported on the more ambiguous half (suffix _hi, oracle entropy ≥ median)
 # and the less ambiguous half (_lo). d(·,·) is the RMS distance ‖u − v‖ / √D.
 #
-#   python centroid.py build --data_dir data/c4_sentences    # done once by run_scale.sh
+#   python src/centroid.py build --data_dir data/c4_sentences    # done once by run_scale.sh
 # ─────────────────────────────────────────────────────────────────────────────
 
 from __future__ import annotations

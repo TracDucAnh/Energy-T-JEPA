@@ -4,8 +4,8 @@
 # Every arm is described by how its config differs from the reference (energy_K4: energy
 # score, β = 1, K = 4, top-8 targets); mse_topk is the T-JEPA MSE reference.
 #
-#   python analyze_ablation.py preds  --run_dir runs/ablation_1M --arms …   # GPU: 5-head-seed outcomes
-#   python analyze_ablation.py report --run_dir runs/ablation_1M --arms … --out_dir results/ablation_1M
+#   python src/analyze_ablation.py preds  --run_dir runs/ablation_1M --arms …   # GPU: 5-head-seed outcomes
+#   python src/analyze_ablation.py report --run_dir runs/ablation_1M --arms … --out_dir results/ablation_1M
 #
 # report writes:
 #   report.md                1. setup and cost  2. downstream tables (token · GLUE · QA)

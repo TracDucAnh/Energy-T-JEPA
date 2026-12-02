@@ -53,7 +53,7 @@ Nhánh phân kỳ được báo cáo ở **epoch cuối cùng kết thúc trư�
 - `pretrain.py` lưu `backbone_epXXX.pt` và `centroid_epXXX.pt` **mỗi epoch**. Nó chỉ giữ các epoch có eval, 2 epoch gần nhất (`logging.keep_backbones`) và epoch trước phân kỳ; khi đang nghi ngờ phân kỳ thì giữ tất cả. Mỗi nhánh tốn thêm khoảng 1 GB đĩa.
 - Khi phân kỳ được xác nhận, script ghi `<arm>/divergence.json` rồi eval ngay checkpoint trước phân kỳ, ghi vào `logs/downstream.jsonl` với `prediverge: true`. Training vẫn chạy tiếp tới hết. Nếu muốn dừng để tiết kiệm GPU thì thêm `EXTRA="logging.stop_on_divergence=true"`; nhánh dừng như vậy vẫn được tính là xong.
 - Trên mọi hình (`fig_*` của `analyze_scale.py`, `fig_masking.png`, `fig_ablation_*.png`), đường cong của nhánh phân kỳ có nét liền tới onset (đánh dấu bằng đường chấm đứng) và **mờ đi** sau onset. Điểm được báo cáo là **marker rỗng, lớn hơn**: vòng tròn quanh điểm trên đường downstream và panel Δ, tam giác hoặc chấm rỗng ở `fig_masking`, cột rỗng ở `fig_centroid_ambiguity`. Chú thích nhỏ ở góc hình chỉ xuất hiện khi có nhánh phân kỳ.
-- Kiểm tra log có sẵn (không cần GPU): `python divergence.py runs/full_metric_10M/*`. Thêm `--write` để ghi `divergence.json`; khi đó phân tích sẽ dùng epoch trước phân kỳ, **nếu** checkpoint của epoch đó tồn tại.
+- Kiểm tra log có sẵn (không cần GPU): `python src/divergence.py runs/full_metric_10M/*`. Thêm `--write` để ghi `divergence.json`; khi đó phân tích sẽ dùng epoch trước phân kỳ, **nếu** checkpoint của epoch đó tồn tại.
 
 Các run 10M đã sập trước khi có cơ chế này chỉ còn checkpoint của epoch có eval, nên phải chạy lại (VICReg và Barlow Twins với cấu hình gốc, projector 8192):
 
@@ -69,11 +69,11 @@ Thu nhỏ projector xuống 2048 không ngăn được phân kỳ, và lệch kh
 ## 2. Chạy
 
 ```bash
-bash run_full_metric.sh                     # GPU 0, 10M câu, 30 epoch
-GPUS=0,1,2,3 bash run_full_metric.sh        # mỗi GPU một worker, hàng đợi chung
-nohup env GPUS=0,1,2,3 bash run_full_metric.sh > full_metric.log 2>&1 &
-NUM_TRAIN_SENTENCES=1000000 EPOCHS=50 GPUS=0,1,2,3 bash run_full_metric.sh   # tiếp tục run 1M × 50 epoch đã có (chỉ train nhánh mới)
-ANALYZE_ONLY=1 bash run_full_metric.sh      # chỉ làm lại báo cáo
+bash scripts/run_full_metric.sh                     # GPU 0, 10M câu, 30 epoch
+GPUS=0,1,2,3 bash scripts/run_full_metric.sh        # mỗi GPU một worker, hàng đợi chung
+nohup env GPUS=0,1,2,3 bash scripts/run_full_metric.sh > full_metric.log 2>&1 &
+NUM_TRAIN_SENTENCES=1000000 EPOCHS=50 GPUS=0,1,2,3 bash scripts/run_full_metric.sh   # tiếp tục run 1M × 50 epoch đã có (chỉ train nhánh mới)
+ANALYZE_ONLY=1 bash scripts/run_full_metric.sh      # chỉ làm lại báo cáo
 ```
 
 - **Lấy lại kết quả cũ:** những nhánh đã chạy xong trong `runs/scale_<N>` (cùng cỡ corpus) với **cấu hình khớp hoàn toàn** (model, loss, data, optimizer, EMA, seed) được lấy lại thay vì train lại. Phần lấy lại gồm checkpoint, log, chỉ số centroid và dự đoán ghép cặp, bằng hard link nếu được, không thì copy. Khác ở bất kỳ khoá nào thì nhánh đó được train lại, và log ghi rõ khoá khác. Đổi nguồn bằng `SOURCE_DIR=…`.
@@ -87,8 +87,8 @@ ANALYZE_ONLY=1 bash run_full_metric.sh      # chỉ làm lại báo cáo
 Số câu do biến `NUM_TRAIN_SENTENCES` quyết định, **mặc định `10000000` (10M)**; số epoch do `EPOCHS`, **mặc định 30**. Biến này nằm trong `study_lib.sh`, dùng chung cho mọi study (scale, ablation, full-metric), và **mọi nhánh luôn dùng cùng một số câu**.
 
 ```bash
-NUM_TRAIN_SENTENCES=1000000 EPOCHS=50 bash run_full_metric.sh   # 1M câu × 50 epoch (lần chạy trước)
-NUM_TRAIN_SENTENCES=30000000 bash run_full_metric.sh            # 30M câu
+NUM_TRAIN_SENTENCES=1000000 EPOCHS=50 bash scripts/run_full_metric.sh   # 1M câu × 50 epoch (lần chạy trước)
+NUM_TRAIN_SENTENCES=30000000 bash scripts/run_full_metric.sh            # 30M câu
 ```
 
 Mọi thư mục được đặt theo cỡ corpus, nên các cỡ khác nhau không ghi đè lên nhau:
@@ -151,7 +151,7 @@ results/full_metric_<N>/            KẾT QUẢ
 └── run_info.txt
 ```
 
-**Hình cho paper:** mọi hình dùng **Times New Roman**. Máy Linux thường không có font này: chép từ Mac (`/System/Library/Fonts/Supplemental/Times New Roman*.ttf`) vào thư mục `fonts/` của repo (gitignore) trước khi chạy. Nếu thiếu font, script in cảnh báo và dùng Liberation Serif. Point cloud xuất cả PNG (300 dpi) lẫn PDF. Panel nào có đám mây nhỏ hơn 10% đám mây lớn nhất cùng hình thì **tự động** có ô phóng to; điều này quyết định từ dữ liệu, không gán cứng cho model nào. Vẽ lại riêng point cloud: `python plot_point_clouds.py --run_dir runs/full_metric_<N> --epoch <EPOCHS> --out_dir results/full_metric_<N>`.
+**Hình cho paper:** mọi hình dùng **Times New Roman**. Máy Linux thường không có font này: chép từ Mac (`/System/Library/Fonts/Supplemental/Times New Roman*.ttf`) vào thư mục `fonts/` của repo (gitignore) trước khi chạy. Nếu thiếu font, script in cảnh báo và dùng Liberation Serif. Point cloud xuất cả PNG (300 dpi) lẫn PDF. Panel nào có đám mây nhỏ hơn 10% đám mây lớn nhất cùng hình thì **tự động** có ô phóng to; điều này quyết định từ dữ liệu, không gán cứng cho model nào. Vẽ lại riêng point cloud: `python src/plot_point_clouds.py --run_dir runs/full_metric_<N> --epoch <EPOCHS> --out_dir results/full_metric_<N>`.
 
 ## 6. Đọc báo cáo (`report.md`)
 

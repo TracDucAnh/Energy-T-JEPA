@@ -10,7 +10,7 @@
 # correction over test sets); extra head seeds show how much the probe's own
 # randomness moves the difference.
 #
-#   python paired_test.py runs/ema/backbone_ep030.pt:β=1 runs/ema_beta2/backbone_ep030.pt:β=2 \
+#   python src/paired_test.py runs/ema/backbone_ep030.pt:β=1 runs/ema_beta2/backbone_ep030.pt:β=2 \
 #       --head_seeds 5 --out paired/beta1_vs_beta2
 # ─────────────────────────────────────────────────────────────────────────────
 

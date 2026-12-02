@@ -3,8 +3,8 @@
 # Analysis of the full-metric study produced by run_full_metric.sh (see FULL_METRIC.md): every
 # baseline, and every T-JEPA variant at the default masking (25%) and at 40% (suffix _m40).
 #
-#   python analyze_full_metric.py preds  --run_dir runs/full_metric_1M --arms …   # GPU: 5-head-seed outcomes
-#   python analyze_full_metric.py report --run_dir runs/full_metric_1M --arms … --out_dir results/full_metric_1M
+#   python src/analyze_full_metric.py preds  --run_dir runs/full_metric_1M --arms …   # GPU: 5-head-seed outcomes
+#   python src/analyze_full_metric.py report --run_dir runs/full_metric_1M --arms … --out_dir results/full_metric_1M
 #
 # report writes:
 #   report.md             1. setup and cost  2. downstream (token · GLUE · QA, SQuAD F1 and EM)

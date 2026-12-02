@@ -18,7 +18,7 @@
 # rank, the mean cosine and (sentences) the 10-NN topic accuracy. Fonts: Times New Roman
 # (analyze_run.py), sized for the canvas printed at the paper's text (2 × 5) or column (2 × 2) width.
 #
-#   python plot_point_clouds.py --run_dir runs/scale_1M      # run automatically by run_scale.sh
+#   python src/plot_point_clouds.py --run_dir runs/scale_1M      # run automatically by run_scale.sh
 # ─────────────────────────────────────────────────────────────────────────────
 
 from __future__ import annotations

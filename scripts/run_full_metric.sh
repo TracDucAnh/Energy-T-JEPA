@@ -24,16 +24,16 @@
 # optimizer, EMA, seed) are imported from $SOURCE_DIR (runs/scale_<N>, same corpus size) instead of retrained:
 # checkpoints, logs, centroid units, paired-test predictions (hard links, else copies).
 #
-#   bash run_full_metric.sh                     # GPU 0
-#   GPUS=0,1,2,3 bash run_full_metric.sh        # one worker per GPU, shared queue
-#   ANALYZE_ONLY=1 bash run_full_metric.sh      # report only
+#   bash scripts/run_full_metric.sh                     # GPU 0
+#   GPUS=0,1,2,3 bash scripts/run_full_metric.sh        # one worker per GPU, shared queue
+#   ANALYZE_ONLY=1 bash scripts/run_full_metric.sh      # report only
 #
 # Folders: checkpoints in $CKPT_DIR (runs/full_metric_<N>, e.g. 10M), results in $RESULTS_DIR
 # (results/full_metric_<N>: report.md, downstream_tables.md, fig_points_*[_2x2].{png,pdf}, default_masking/
 # — the scale-study report on the default-masking arms —, logs/<arm>/, run_info.txt).
 # ─────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."   # the repository root: configs/, data/, runs/, results/
 
 STUDY=full_metric
 JEPA="naive_tjepa mse_last energy_last mse_topk energy_topk energy_topk_K16b15 energy_topk_K16b12 energy_topk_K8b12"
@@ -42,7 +42,7 @@ DEFAULT_ARMS="energy_topk_K16b15 energy_topk_K16b15_m40 energy_topk_K16b12 energ
 energy_topk_K8b12 energy_topk_K8b12_m40 energy_topk energy_topk_m40 energy_last energy_last_m40 \
 bootbert vicreg barlow_twins electra naive_tjepa naive_tjepa_m40 mse_topk mse_topk_m40 mse_last mse_last_m40 spanbert d2v \
 bert_mlm"
-source study_lib.sh   # budget (NUM_TRAIN_SENTENCES, EPOCHS, BATCH_SIZE…), folders, work queue, run_study
+source scripts/study_lib.sh   # budget (NUM_TRAIN_SENTENCES, EPOCHS, BATCH_SIZE…), folders, work queue, run_study
 
 SOURCE_DIR=${SOURCE_DIR:-runs/scale_$SCALE}   # finished scale run whose identical arms are imported
 MASK_HIGH=0.40
@@ -77,18 +77,18 @@ analyze() {
   local first_gpu=${GPUS%%,*}
   mkdir -p "$RESULTS_DIR"
   log "point clouds → $RESULTS_DIR"
-  CUDA_VISIBLE_DEVICES=$first_gpu $PYTHON plot_point_clouds.py --run_dir "$CKPT_DIR" --epoch "$EPOCHS" \
+  CUDA_VISIBLE_DEVICES=$first_gpu $PYTHON src/plot_point_clouds.py --run_dir "$CKPT_DIR" --epoch "$EPOCHS" \
     --out_dir "$RESULTS_DIR"
   log "paired-test predictions (5 head seeds; imported arms reuse theirs)"
-  CUDA_VISIBLE_DEVICES=$first_gpu $PYTHON analyze_full_metric.py preds --run_dir "$CKPT_DIR" --epoch "$EPOCHS" \
+  CUDA_VISIBLE_DEVICES=$first_gpu $PYTHON src/analyze_full_metric.py preds --run_dir "$CKPT_DIR" --epoch "$EPOCHS" \
     --arms "${ARMS[@]}"
   log "report → $RESULTS_DIR/report.md (+ downstream_tables.md)"
-  $PYTHON analyze_full_metric.py report --run_dir "$CKPT_DIR" --epoch "$EPOCHS" --arms "${ARMS[@]}" \
+  $PYTHON src/analyze_full_metric.py report --run_dir "$CKPT_DIR" --epoch "$EPOCHS" --arms "${ARMS[@]}" \
     --out_dir "$RESULTS_DIR"
   log "scale-study view of the default-masking arms → $RESULTS_DIR/default_masking/"
-  $PYTHON analyze_scale.py report --run_dir "$CKPT_DIR" --epoch "$EPOCHS" --out_dir "$RESULTS_DIR/default_masking"
+  $PYTHON src/analyze_scale.py report --run_dir "$CKPT_DIR" --epoch "$EPOCHS" --out_dir "$RESULTS_DIR/default_masking"
   save_logs_and_info
   log "all results in $RESULTS_DIR (checkpoints stay in $CKPT_DIR)"
 }
 
-run_study run_full_metric.sh
+run_study scripts/run_full_metric.sh

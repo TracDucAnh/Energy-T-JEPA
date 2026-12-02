@@ -7,9 +7,9 @@
 # optim.grad_accum (an integer, or "auto" = the smallest that fits in memory) splits it into
 # micro-batches.
 #
-#   python pretrain.py --setting ema
-#   python pretrain.py --setting ema --probe_memory         # find the batch size
-#   python pretrain.py --setting ema --resume                # continue runs/ema
+#   python src/pretrain.py --setting ema
+#   python src/pretrain.py --setting ema --probe_memory         # find the batch size
+#   python src/pretrain.py --setting ema --resume                # continue runs/ema
 #
 # Output in runs/<setting>/:
 #   config.yaml, last.pt, backbone_epXXX.pt (+ centroid_epXXX.pt): every evaluated epoch, the last
@@ -533,7 +533,7 @@ def main():
 
     if stop:
         print(f"Stopped after the divergence (logging.stop_on_divergence); see {div_path}")
-    print(f"Finished. Logs in {out_dir / 'logs'}  —  plot with: python plot_diagnostics.py {out_dir}")
+    print(f"Finished. Logs in {out_dir / 'logs'}  —  plot with: python src/plot_diagnostics.py {out_dir}")
 
 
 if __name__ == "__main__":

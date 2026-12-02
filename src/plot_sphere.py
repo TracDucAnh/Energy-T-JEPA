@@ -19,7 +19,7 @@
 # Inverted triangle at column width (COL_W): Naive T-JEPA and T-JEPA MSE on top, Energy T-JEPA below;
 # nothing drawn on the spheres but the density. Times New Roman (analyze_run.py), no figure title.
 #
-#   python plot_sphere.py --npz runs/sphere_1M_10ep/sphere_embeddings.npz --out_dir results/paper_figures
+#   python src/plot_sphere.py --npz runs/sphere_1M_10ep/sphere_embeddings.npz --out_dir results/paper_figures
 # ─────────────────────────────────────────────────────────────────────────────
 
 from __future__ import annotations

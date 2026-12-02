@@ -5,7 +5,7 @@
 #   fig_downstream.png      frozen-backbone accuracy over pretraining epochs
 #   fig_representation.png  collapse / representation diagnostics over time
 #
-#   python analyze_run.py runs/ema --out_dir runs/ema/figures
+#   python src/analyze_run.py runs/ema --out_dir runs/ema/figures
 # ─────────────────────────────────────────────────────────────────────────────
 
 from __future__ import annotations
@@ -28,10 +28,10 @@ import yaml
 # text, STIX (Times-like) for math; the later families only supply glyphs Times New Roman lacks,
 # or replace it on machines without it (Nimbus Roman / Liberation Serif are metric-compatible).
 # Linux servers rarely have Times New Roman: copy its .ttf files (macOS:
-# /System/Library/Fonts/Supplemental/Times New Roman*.ttf) into fonts/ next to this file (gitignored)
+# /System/Library/Fonts/Supplemental/Times New Roman*.ttf) into fonts/ at the repository root (gitignored)
 # or into $FIGURE_FONT_DIR. Fonts installed after matplotlib built its cache (ttf-mscorefonts-installer)
 # are picked up from the system folders too.
-_font_dirs = [Path(__file__).parent / "fonts", *filter(None, [os.environ.get("FIGURE_FONT_DIR")]),
+_font_dirs = [Path(__file__).resolve().parent.parent / "fonts", *filter(None, [os.environ.get("FIGURE_FONT_DIR")]),
               Path("/usr/share/fonts/truetype/msttcorefonts"), Path("/usr/share/fonts/msttcore")]
 for _d in _font_dirs:
     for _f in sorted(_d.glob("*.[tT][tT][fF]")) if _d.is_dir() else []:
@@ -114,9 +114,10 @@ def suptitle(fig, text):
     fig.suptitle(wrap(text, fig.get_figwidth() - 0.2, size), fontsize=size, color=INK, x=0.01, ha="left")
 
 
-def finish(fig, out, legend_from=None, note=None):
-    """Figure legend (the handles of `legend_from`) and a note under the panels, tight layout, then
-    <out> as PNG (300 dpi) and a vector PDF next to it."""
+def finish(fig, out, legend_from=None, note=None, ncol=None, spread=False, **legend_kw):
+    """Figure legend (the handles of `legend_from`; `ncol` columns, default: as many as fit; `spread`:
+    columns spread evenly over the full width) and a note under the panels, tight layout, then <out> as
+    PNG (300 dpi) and a vector PDF next to it."""
     H, W, pt = fig.get_figheight(), fig.get_figwidth(), 1 / 72
     bottom = 0.04 / H
     if note:
@@ -128,9 +129,11 @@ def finish(fig, out, legend_from=None, note=None):
         if handles:
             fs = plt.rcParams["legend.fontsize"]
             col_w = max(map(len, labels)) * 0.48 * fs * pt + 0.45
-            ncol = max(1, min(len(labels), int((W - 0.2) / col_w)))
-            fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, bottom), ncol=ncol,
-                       frameon=False, labelcolor=INK, columnspacing=1.2, handlelength=2.2)
+            ncol = ncol or max(1, min(len(labels), int((W - 0.2) / col_w)))
+            where = (dict(loc="lower left", bbox_to_anchor=(0.01, bottom, 0.98, 0), mode="expand") if spread
+                     else dict(loc="lower center", bbox_to_anchor=(0.5, bottom)))
+            fig.legend(handles, labels, ncol=ncol, frameon=False, labelcolor=INK, **where,
+                       **{"columnspacing": 1.2, "handlelength": 2.2, **legend_kw})
             bottom += (math.ceil(len(labels) / ncol) * 1.55 * fs * pt + 0.04) / H
     fig.tight_layout(rect=(0, bottom, 1, 1), pad=0.5, h_pad=0.6, w_pad=0.6)
     fig.savefig(out, dpi=300, facecolor="white")

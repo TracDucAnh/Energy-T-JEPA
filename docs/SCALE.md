@@ -43,7 +43,7 @@ Chung cho mọi nhánh: backbone BERT-base, seed 0, AdamW (lr 2e-4, cosine, warm
 Lưu ý về VICReg và Barlow Twins: khi có accumulation, BatchNorm của projector và các thống kê phương sai/hiệp phương sai được tính trên micro-batch (`BATCH_SIZE / grad_accum` câu). Dòng `batch_size=… = a × m` trong `train.log` cho biết số này.
 
 ```bash
-NUM_TRAIN_SENTENCES=1000000 GPUS=0,1,2,3 bash run_scale.sh   # 1M câu, mọi nhánh như nhau → runs/scale_1M, results/scale_1M
+NUM_TRAIN_SENTENCES=1000000 GPUS=0,1,2,3 bash scripts/run_scale.sh   # 1M câu, mọi nhánh như nhau → runs/scale_1M, results/scale_1M
 ```
 
 ## 3. Benchmark (backbone đóng băng, head tuyến tính, mỗi 10 epoch)
@@ -90,9 +90,9 @@ python -m venv .venv && source .venv/bin/activate
 pip install torch --index-url https://download.pytorch.org/whl/cu121   # bản CUDA hợp với driver
 pip install -r requirements.txt
 
-GPUS=0,1,2,3 bash run_scale.sh                       # 1 máy, 4 GPU
-nohup env GPUS=0,1,2,3 bash run_scale.sh > ss.log 2>&1 &   # chạy nền
-ARMS="energy_topk mse_topk" bash run_scale.sh         # chỉ một số nhánh
+GPUS=0,1,2,3 bash scripts/run_scale.sh                       # 1 máy, 4 GPU
+nohup env GPUS=0,1,2,3 bash scripts/run_scale.sh > ss.log 2>&1 &   # chạy nền
+ARMS="energy_topk mse_topk" bash scripts/run_scale.sh         # chỉ một số nhánh
 ```
 
 Thứ tự công việc của script:
@@ -102,7 +102,7 @@ Thứ tự công việc của script:
 
 **Nhiều máy:**
 - **Cách A, các máy dùng chung ổ:** chạy cùng một lệnh trên mỗi máy, các nhánh tự chia nhau.
-- **Cách B, không dùng chung ổ:** `NUM_NODES=2 NODE_RANK=0|1 …`. Chạy xong thì `rsync` các thư mục `runs/scale_<N>/<arm>/` về một máy, rồi chạy `ANALYZE_ONLY=1 bash run_scale.sh`.
+- **Cách B, không dùng chung ổ:** `NUM_NODES=2 NODE_RANK=0|1 …`. Chạy xong thì `rsync` các thư mục `runs/scale_<N>/<arm>/` về một máy, rồi chạy `ANALYZE_ONLY=1 bash scripts/run_scale.sh`.
 
 **Chạy tiếp sau khi bị ngắt:** chạy lại đúng lệnh cũ. Nhánh đã xong được bỏ qua; nhánh dở dang tiếp tục từ `last.pt`.
 

@@ -15,8 +15,8 @@
 # Report epoch = the last completed epoch whose end precedes the onset; if that is epoch 0, the run
 # never had a healthy checkpoint and is reported at its final epoch like any other.
 #
-#   python divergence.py runs/full_metric_10M/vicreg            # print the verdict from the logs
-#   python divergence.py runs/full_metric_10M/* --write         # also write <arm>/divergence.json
+#   python src/divergence.py runs/full_metric_10M/vicreg            # print the verdict from the logs
+#   python src/divergence.py runs/full_metric_10M/* --write         # also write <arm>/divergence.json
 # ─────────────────────────────────────────────────────────────────────────────
 
 from __future__ import annotations

@@ -19,7 +19,7 @@
 # --source ud: the positions come from UD English EWT instead, one-piece words only, at most --per_pos
 #   per gold UPOS tag (and --per_type per word piece); global/upos [N] holds the tags.
 #
-#   python sphere_embeddings.py --run_root runs/sphere_1M_10ep --out runs/sphere_1M_10ep/sphere_embeddings.npz
+#   python src/sphere_embeddings.py --run_root runs/sphere_1M_10ep --out runs/sphere_1M_10ep/sphere_embeddings.npz
 # ─────────────────────────────────────────────────────────────────────────────
 
 from __future__ import annotations
