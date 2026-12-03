@@ -1,7 +1,7 @@
 # Vượt 10M: BERT, T-JEPA MSE top-k và Energy T-JEPA trên 100M câu
 
-Mục tiêu: kiểm tra xem khoảng cách giữa các T-JEPA và MLM có còn giữ (hoặc tăng) khi dữ liệu lớn gấp 10 lần, và lợi thế
-của energy score so với squared error có lớn dần theo quy mô hay không. Kết quả dùng cho một hình xu hướng 1M → 10M → 100M
+Mục tiêu: kiểm tra xem khoảng cách giữa các T-JEPA và MLM có còn giữ (hoặc tăng) khi dữ liệu lớn gấp 10 lần và compute
+gấp khoảng 3.3 lần so với 10M, và lợi thế của energy score so với squared error có lớn dần theo quy mô hay không. Kết quả dùng cho một hình xu hướng 1M → 10M → 100M
 trong bài (appendix, kèm một câu ở Main results).
 
 Script: `scripts/run_scale_beyond.sh`. Phân tích: `src/analyze_scale_beyond.py` (xu hướng) và `src/analyze_full_metric.py`
@@ -15,17 +15,16 @@ Script: `scripts/run_scale_beyond.sh`. Phân tích: `src/analyze_scale_beyond.py
 |---|---|
 | Arm | `energy_topk_K16b15` (Energy T-JEPA, top-8, K = 16, β = 1.5), `mse_topk` (T-JEPA MSE top-k), `bert_mlm` (BERT) |
 | Dữ liệu | **100M câu C4** (`data/c4_sentences_100M`), cùng bộ lọc với 1M và 10M |
-| Ngân sách | **3 epoch**, batch hiệu dụng 1,024: khoảng 292,968 bước, bằng số bước của 10M × 30 epoch (292,950) |
-| Đánh giá | sau **mỗi epoch** (và epoch 0) |
+| Ngân sách | **10 epoch**, batch hiệu dụng 1,024: khoảng 976,560 bước, gấp khoảng 3.3 lần 10M × 30 epoch (292,950) |
+| Đánh giá | ở epoch 0, 2, 4, 6, 8, 10 (`EVAL_EVERY=2`) |
 
-**Vì sao giữ nguyên số bước:** chi phí GPU tính theo bước, không theo kích thước dataset. Ở cùng số bước, 10M → 100M chỉ
-khác ở chỗ **dữ liệu đa dạng hơn 10 lần** (3 lượt thay vì 30 lượt qua dữ liệu), nên đây là câu hỏi "thêm dữ liệu thì sao" ở
-dạng sạch nhất, và tốn đúng như một lần chạy 10M. Nó cũng kiểm tra luôn việc BERT ở 10M tụt từ epoch 20 xuống epoch 30: ở
-100M gần như không có dữ liệu lặp lại.
+**Trục quy mô nhất quán:** mỗi bước 1M → 10M → 100M đều tăng **cả dữ liệu lẫn compute** (1M × 50 epoch khoảng 49k bước;
+10M × 30 epoch khoảng 293k bước; 100M × 10 epoch khoảng 977k bước). Dữ liệu cũng ít lặp lại hơn (10 lượt thay vì 30), nên
+run này cho biết luôn việc BERT tụt từ epoch 20 xuống epoch 30 ở 10M có còn xảy ra hay không.
 
 **Protocol giữ nguyên** (`scripts/study_lib.sh`, như mọi study khác):
 - cùng encoder BERT-base, khởi tạo ngẫu nhiên, seed 0;
-- cùng optimizer và lịch học (AdamW, peak 2e-4, warmup 3,500 bước, cosine): vì tổng số bước bằng 10M nên lịch học trùng khớp;
+- cùng optimizer và dạng lịch học (AdamW, peak 2e-4, warmup 3,500 bước, cosine tới bước cuối, trên khoảng 977k bước);
 - cùng benchmark (POS, NER, 8 task GLUE, SQuAD v1.1 F1/EM) và cùng cache downstream (`data/downstream_cache`);
 - encoder đóng băng, linear head cùng hyperparameter, số epoch cố định, không early stopping;
 - paired test: 5 head seed, McNemar chính xác hoặc bootstrap, Holm trong từng họ so sánh;
@@ -63,15 +62,16 @@ Xong khi có `data/c4_sentences_100M/meta.json`. Kiểm tra `meta.json`: `train.
 GPUS=0,1,2 bash scripts/run_scale_beyond.sh      # mỗi arm một GPU, hàng đợi chung, tự resume
 ```
 
-Thời gian ước tính (từ throughput đo ở 10M, cùng số bước), cộng 4 lần đánh giá mỗi arm:
+Thời gian ước tính (throughput đo ở 10M, nhân 3.3 lần số bước), cộng 6 lần đánh giá mỗi arm:
 
 | Arm | GPU-giờ |
 |---|---:|
-| `energy_topk_K16b15` | khoảng 38 |
-| `mse_topk` | khoảng 13 |
-| `bert_mlm` | khoảng 10 |
+| `energy_topk_K16b15` | khoảng 125 |
+| `mse_topk` | khoảng 44 |
+| `bert_mlm` | khoảng 32 |
 
-Ba arm chạy song song: khoảng 1.6 ngày, giới hạn bởi Energy. Chạy lại cùng lệnh sẽ tiếp tục từ checkpoint cuối. Biến môi
+Ba arm chạy song song: khoảng 5.2 ngày, giới hạn bởi Energy; hai GPU chạy MSE và BERT xong sớm (khoảng 2 ngày) và có thể
+nhận việc khác (ví dụ thí nghiệm ảnh). Chạy lại cùng lệnh sẽ tiếp tục từ checkpoint cuối. Biến môi
 trường như mọi study: `EPOCHS`, `EVAL_EVERY`, `ARMS`, `NUM_TRAIN_SENTENCES`, `GRAD_ACCUM` (mặc định `auto`).
 
 Thứ tự arm mặc định là dài nhất trước (Energy, MSE, BERT). Nếu chỉ có 2 GPU: `GPUS=0,1`, BERT và MSE sẽ chạy nối tiếp trên
@@ -93,8 +93,8 @@ Kết quả trong `results/scale_beyond_100M/`:
 |---|---|
 | `report.md` | setup và chi phí, bảng downstream, paired test (ours vs BERT; energy vs MSE), cơ chế centroid ở 100M |
 | `paired_tests.md` | từng paired test, task theo task |
-| `downstream_tables.md` | ba bảng downstream ở epoch 3 |
-| `scaling.md` | điểm 1M → 10M → 100M cho từng arm, Δ so với BERT cùng quy mô, số bước, điểm theo từng epoch ở 100M |
+| `downstream_tables.md` | ba bảng downstream ở epoch 10 |
+| `scaling.md` | điểm 1M → 10M → 100M cho từng arm, Δ so với BERT cùng quy mô, số bước, điểm theo từng lần đánh giá ở 100M |
 | `fig_scale.{png,pdf}` | (a) GLUE avg và (b) SQuAD F1 theo số câu train, trục log |
 
 Xu hướng đọc các run đã xong: `runs/full_metric_1M` (epoch 50) và `runs/full_metric_10M` (epoch 30); đổi bằng `SMALL_RUN`,
@@ -113,14 +113,15 @@ Câu hỏi chính và cách đọc:
    objective ngang nhau, ở 10M Energy hơn ở POS và SQuAD; điểm 100M cho biết xu hướng.
 3. **Cơ chế có còn không?** Mục mechanism trong `report.md`: centroid gap, norm output, số completion phủ được ở 100M.
 
-Khi viết vào bài, ghi rõ trục x: 1M → 10M tăng cả dữ liệu và compute (50 epoch của 1M, khoảng 49k bước; 30 epoch của 10M,
-khoảng 293k bước), còn 10M → 100M **chỉ tăng dữ liệu** ở cùng số bước. Mỗi điểm một seed (nêu trong Limitations).
+Khi viết vào bài, ghi rõ trục x: mỗi điểm tăng cả dữ liệu và compute (khoảng 49k, 293k và 977k bước), nên đây là một xu
+hướng theo quy mô tổng thể, không tách riêng tác động của dữ liệu và của compute. Mỗi điểm một seed (nêu trong Limitations).
+Ở 100M, compute vẫn nhỏ hơn BERT gốc khoảng 5 lần về số token đã xử lý: gọi là "larger scale", không gọi là "BERT-scale".
 
 ---
 
 ## 6. Rủi ro
 
-- **RAM khi dựng corpus.** Nếu máy không đủ khoảng 50 GB: dựng 30M thay thế (`NUM_TRAIN_SENTENCES=30000000 EPOCHS=10`)
+- **RAM khi dựng corpus.** Nếu máy không đủ khoảng 50 GB: dựng 30M thay thế (`NUM_TRAIN_SENTENCES=30000000 EPOCHS=30`)
   và trong bài gọi là "a 3× larger corpus", không gọi là large scale.
 - **Stream C4 bị ngắt.** `prepare_data.py` không resume: chạy trong `tmux`, và kiểm tra kết nối tới Hugging Face Hub trước.
 - **Grad accumulation.** `GRAD_ACCUM=auto` chọn số micro-batch theo bộ nhớ như ở 10M; độ dài câu ở 100M có cùng phân phối,

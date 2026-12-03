@@ -2,11 +2,12 @@
 # run_scale_beyond.sh
 # ─────────────────────────────────────────────────────────────────────────────
 # Beyond 10M (see SCALE_BEYOND.md): BERT, T-JEPA MSE top-k and Energy T-JEPA (K = 16, β = 1.5) on 100M C4
-# sentences, for the same number of optimizer steps as the 10M study (3 epochs × 100M ≈ 30 epochs × 10M ≈
-# 293k steps of 1,024 sentences): ten times more distinct data at the same compute. Everything else is the
-# protocol of the other studies (study_lib.sh): the same encoder, optimizer, schedule, effective batch, seed
-# 0, the same benchmark (POS, NER, GLUE, SQuAD F1/EM) with frozen backbones and linear heads, now evaluated
-# after every epoch, the same paired tests (5 head seeds, Holm) and the same centroid probes.
+# sentences for 10 epochs: ten times the data and about 3.3 times the compute of the 10M study (≈ 977k steps of
+# 1,024 sentences, against ≈ 293k), so that 1M → 10M → 100M grows data and compute together at every step.
+# Everything else is the protocol of the other studies (study_lib.sh): the same encoder, optimizer, schedule
+# shape (3,500 warmup steps, cosine to the end), effective batch, seed 0, the same benchmark (POS, NER, GLUE,
+# SQuAD F1/EM) with frozen backbones and linear heads, the same paired tests (5 head seeds, Holm) and the same
+# centroid probes.
 #
 #   arm                 model                                  overrides (study_lib.sh)
 #   energy_topk_K16b15  Energy T-JEPA, top-8 targets, K16 β1.5  energy_topk + loss.num_samples=16 loss.beta=1.5
@@ -26,8 +27,8 @@ cd "$(dirname "$0")/.."   # the repository root: configs/, data/, runs/, results
 
 STUDY=scale_beyond
 NUM_TRAIN_SENTENCES=${NUM_TRAIN_SENTENCES:-100000000}
-EPOCHS=${EPOCHS:-3}            # 3 × 100M = 30 × 10M sentences seen: the step count of the 10M study
-EVAL_EVERY=${EVAL_EVERY:-1}    # benchmark after every epoch (and at epoch 0)
+EPOCHS=${EPOCHS:-10}
+EVAL_EVERY=${EVAL_EVERY:-2}    # benchmark at epochs 0, 2, 4, …, 10
 DEFAULT_ARMS="energy_topk_K16b15 mse_topk bert_mlm"   # longest first
 source scripts/study_lib.sh   # budget, folders, work queue, run_study, scale_arm_overrides
 
