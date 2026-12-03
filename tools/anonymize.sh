@@ -27,6 +27,7 @@ VI='[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệể�
 
 # figures shown in README.md: <published name>=<source>
 FIGURES=(
+  banner.png=results/paper_figures/banner.png
   architecture.png=docs/ETJEPA.png
   fig_main_delta.png=results/paper_figures/main/fig_main_delta.png
   fig_main_centroid.png=results/paper_figures/main/fig_main_centroid.png
@@ -37,6 +38,8 @@ FIGURES=(
   fig_small_dynamics.png=results/full_metric_1M/paper_figures/fig_small_dynamics.png
   fig_small_centroid.png=results/full_metric_1M/paper_figures/fig_small_centroid.png
   fig_sphere.png=results/paper_figures/figures_pos/fig_sphere_global_lda_mse_energy.png
+  threebody.gif=results/paper_figures/sphere_video/threebody.gif
+  threebody.mp4=results/paper_figures/sphere_video/threebody.mp4
 )
 
 # drop every PNG text / time / EXIF chunk (draw.io embeds its whole source, file name and browser in tEXt)
@@ -73,7 +76,9 @@ scan() {
   done
   # commit identity of the release repository (Anonymous GitHub hides commits, but a zip or a mirror may not)
   if [ -d "$OUT/.git" ]; then
-    ids=$(git -C "$OUT" log --format='%an <%ae>%n%cn <%ce>' 2>/dev/null | sort -u)
+    # the neutral identity of tools/ANONYMIZE.md is fine; anything else is checked against the patterns
+    ids=$(git -C "$OUT" log --format='%an <%ae>%n%cn <%ce>' 2>/dev/null | sort -u \
+          | grep -vx 'Anonymous <anonymous@example.com>' || true)
     for p in "${PATTERNS[@]}"; do
       echo "$ids" | grep -qiE "$p" && { echo "!! commit identity: $ids"; bad=1; break; }
     done
@@ -86,7 +91,9 @@ scan() {
 if [ "${1:-}" != "--check" ]; then
   mkdir -p "$OUT/assets" "$OUT/modal_runs"
   # code: verbatim copies, no logic change
-  rsync -a --delete --exclude '__pycache__' --exclude '.DS_Store' src/ "$OUT/src/"
+  # src/image: the official I-JEPA code; its LICENSE and README stay, Meta's repository-governance files do not
+  rsync -a --delete --delete-excluded --exclude '__pycache__' --exclude '.DS_Store' \
+    --exclude 'image/CODE_OF_CONDUCT.md' --exclude 'image/CONTRIBUTING.md' src/ "$OUT/src/"
   rsync -a --delete --exclude '.DS_Store' configs/ "$OUT/configs/"
   rsync -a --delete --exclude '.DS_Store' scripts/ "$OUT/scripts/"
   cp requirements.txt "$OUT/"

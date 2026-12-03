@@ -94,7 +94,7 @@ Bên ảnh **không dùng target top-k**, vì I-JEPA gốc train tốt với l�
 ## 4. Đánh giá downstream (cùng tinh thần với text)
 
 - **Linear probe ImageNet-1K** trên target encoder đóng băng, đặc trưng là trung bình các token patch (giống I-JEPA). Một recipe cố định cho mọi arm, số epoch cố định, không early stopping. Đặc trưng được trích một lần ra đĩa, sau đó train head trên GPU.
-- **Low-shot 1%** (khoảng 13 ảnh mỗi lớp, dùng split 1% chuẩn) với cùng head.
+- **Low-shot 1%** (khoảng 13 ảnh mỗi lớp) với cùng head. Mặc định lấy ngẫu nhiên theo lớp, seed theo head seed; truyền `--subset_file` để dùng split 1% chuẩn.
 - **kNN** (k = 20, cosine), rẻ, dùng để kiểm tra chéo.
 - **Kiểm định:** exact McNemar theo từng ảnh trên 50k ảnh val, Holm trên toàn bộ họ so sánh. H1 dùng **TOST** với biên ±0.5 điểm top-1 (bootstrap CI 90% của hiệu nằm trọn trong biên). Dùng 3 seed cho head; pretrain 1 seed (ghi rõ trong Limitations).
 
@@ -184,7 +184,7 @@ Vào bài khi có số: thay đoạn *Images* bằng bảng 2 × 2 và hình H3;
 
 ## 9. Rủi ro
 
-- **Energy với target lớp cuối có thể collapse trên ảnh**, giống text (Energy với lớp cuối collapse sau 4 epoch). Theo dõi bằng luật divergence có sẵn. Nếu xảy ra, chạy cặp `img_*_topk` cho **cả hai** objective. Lúc đó so sánh vẫn công bằng, và bản thân kết quả này đáng báo cáo.
+- **Energy với target lớp cuối có thể collapse trên ảnh**, giống text (Energy với lớp cuối collapse sau 4 epoch). Phía ảnh chưa có luật divergence tự động: theo dõi loss và `jepa_mechanism.jsonl` (độ trải M3 về 0 hoặc norm sụp là dấu hiệu collapse). Nếu xảy ra, chạy cặp `img_*_topk` cho **cả hai** objective. Lúc đó so sánh vẫn công bằng, và bản thân kết quả này đáng báo cáo.
 - **ViT-S, 100 epoch** cho accuracy tuyệt đối thấp hơn nhiều so với bài I-JEPA. Không sao, vì so sánh là giữa các objective ở cùng ngân sách, nhưng phải ghi rõ.
 - **Mức che lớn có thể làm mask collator không tìm đủ context** (`min_keep`). Cần ghi lại tỉ lệ che thực tế và số lần sampler thử lại.
 - **M1 chỉ đúng khi predictor MSE gần tối ưu.** Kiểm tra chéo bằng M2, và báo cáo ở cuối training.
