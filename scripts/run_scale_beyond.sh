@@ -2,12 +2,14 @@
 # run_scale_beyond.sh
 # ─────────────────────────────────────────────────────────────────────────────
 # Beyond 10M (see SCALE_BEYOND.md): BERT, T-JEPA MSE top-k and Energy T-JEPA (K = 16, β = 1.5) on 100M C4
-# sentences for 10 epochs: ten times the data and about 3.3 times the compute of the 10M study (≈ 977k steps of
-# 1,024 sentences, against ≈ 293k), so that 1M → 10M → 100M grows data and compute together at every step.
-# Everything else is the protocol of the other studies (study_lib.sh): the same encoder, optimizer, schedule
-# shape (3,500 warmup steps, cosine to the end), effective batch, seed 0, the same benchmark (POS, NER, GLUE,
-# SQuAD F1/EM) with frozen backbones and linear heads, the same paired tests (5 head seeds, Holm) and the same
-# centroid probes.
+# sentences for 3 epochs: the step count of the 10M study (3 × 97,656 ≈ 30 × 9,765 ≈ 293k steps of 1,024
+# sentences), so the learning-rate and EMA schedules, which scale with the total steps, match the stable 10M runs
+# step for step; only the data change (each sentence seen 3 times instead of 30). A 10-epoch run stretched the
+# cosine schedule over 977k steps, kept the learning rate near its peak for ~3.3× longer, and every arm,
+# BERT included, diverged inside that phase (SCALE_BEYOND.md, section 6).
+# Everything else is the protocol of the other studies (study_lib.sh): the same encoder, optimizer, schedule,
+# effective batch, seed 0, the same benchmark (POS, NER, GLUE, SQuAD F1/EM) with frozen backbones and linear
+# heads, the same paired tests (5 head seeds, Holm) and the same centroid probes.
 #
 #   arm                 model                                  overrides (study_lib.sh)
 #   energy_topk_K16b15  Energy T-JEPA, top-8 targets, K16 β1.5  energy_topk + loss.num_samples=16 loss.beta=1.5
@@ -17,8 +19,9 @@
 #   GPUS=0,1,2 bash scripts/run_scale_beyond.sh      # one arm per GPU (the corpus is built first, once)
 #   ANALYZE_ONLY=1 bash scripts/run_scale_beyond.sh  # report + the 1M → 10M → 100M trend
 #
-# Folders: corpus in data/c4_sentences_100M, checkpoints in runs/scale_beyond_100M, results in
-# results/scale_beyond_100M (report.md, paired_tests.md, downstream_tables.md, scaling.md, fig_scale.{png,pdf}).
+# Folders: corpus in data/c4_sentences_100M (shared), checkpoints in runs/scale_beyond_100M_ep3, results in
+# results/scale_beyond_100M_ep3 (report.md, paired_tests.md, downstream_tables.md, scaling.md, fig_scale.{png,pdf}).
+# The folder carries the epoch count: a run with another budget never resumes from, or is mistaken for, this one.
 # The trend reads the finished 1M and 10M full-metric runs: SMALL_RUN (runs/full_metric_1M, epoch 50) and
 # MID_RUN (runs/full_metric_10M, epoch 30).
 # ─────────────────────────────────────────────────────────────────────────────
@@ -27,9 +30,12 @@ cd "$(dirname "$0")/.."   # the repository root: configs/, data/, runs/, results
 
 STUDY=scale_beyond
 NUM_TRAIN_SENTENCES=${NUM_TRAIN_SENTENCES:-100000000}
-EPOCHS=${EPOCHS:-10}
-EVAL_EVERY=${EVAL_EVERY:-2}    # benchmark at epochs 0, 2, 4, …, 10
+EPOCHS=${EPOCHS:-3}            # 3 × 100M ≈ 30 × 10M sentences seen: the step count (and schedules) of the 10M study
+EVAL_EVERY=${EVAL_EVERY:-1}    # benchmark after every epoch (and at epoch 0)
 DEFAULT_ARMS="energy_topk_K16b15 mse_topk bert_mlm"   # longest first
+TAG=$((NUM_TRAIN_SENTENCES / 1000000))M_ep$EPOCHS
+CKPT_DIR=${CKPT_DIR:-runs/${STUDY}_$TAG}
+RESULTS_DIR=${RESULTS_DIR:-results/${STUDY}_$TAG}
 source scripts/study_lib.sh   # budget, folders, work queue, run_study, scale_arm_overrides
 
 SMALL_RUN=${SMALL_RUN:-runs/full_metric_1M}

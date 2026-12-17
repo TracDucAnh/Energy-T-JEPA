@@ -13,7 +13,9 @@
 # --projection lda (positions from UD English EWT with gold POS tags): each model's outputs in the plane
 #   of the two linear discriminant directions of the POS tags of its own targets (centered, divided by
 #   the targets' norm), mapped onto the sphere by (a, b) ↦ unit(g, a, b) with one gain g shared by all
-#   models: a collapsed model stays a spot at the pole (lda_coords, lda_sphere).
+#   models: a collapsed model stays a spot at the pole (lda_coords, lda_sphere). g is the RMS radius of the
+#   targets of the models that do not collapse (shared_gain), so it does not depend on which models are drawn:
+#   every figure of these spheres (this one, plot_sphere_slide.py, plot_sphere_video.py) has the same geometry.
 # Heat map: von Mises-Fisher kernel density of the predictor's outputs (one bandwidth per figure, the
 # same for every model; a point predictor gives one output per position), with iso-density lines.
 # Inverted triangle at column width (COL_W): Naive T-JEPA and T-JEPA MSE on top, Energy T-JEPA below;
@@ -37,7 +39,9 @@ VIEW = dict(elev=18, azim=-62)
 KAPPA = 40.0          # vMF bandwidth, one masked word (≈ 9° kernel width)
 KAPPA_GLOBAL = 60.0   # vMF bandwidth, pooled positions (≈ 7°: fine enough to separate many token groups)
 MAX_POINTS = 4000     # outputs used for the density (a fixed random subset of larger sets); --max_points
-N_KDE = 160           # density grid (upsampled to the render grid); --n_kde
+N_KDE = 360           # density grid (upsampled to the render grid); --n_kde
+N_RENDER = 900        # render grid of each sphere; --n
+DPI = 600             # resolution of the rasterized spheres, PDF included; --dpi
 GAMMA = 0.6           # color = density ** GAMMA: shows the tails of the density
 PANELS = [("naive_tjepa", "Naive T-JEPA"), ("mse_topk", "T-JEPA MSE top-$k$"),
           ("energy_topk_K16b15", "Energy T-JEPA top-$k$")]
@@ -137,8 +141,8 @@ def upsample(coarse, u0, v0, u1, v1):
     return np.array([np.interp(u1, u0, c) for c in rows.T]).T
 
 
-def draw_sphere(ax, outputs, kappa, face_peak=False, n=600):
-    rng, n_kde = np.random.default_rng(0), N_KDE
+def draw_sphere(ax, outputs, kappa, face_peak=False, n=None):
+    rng, n_kde, n = np.random.default_rng(0), N_KDE, n or N_RENDER
     if len(outputs) > MAX_POINTS:
         outputs = outputs[rng.choice(len(outputs), MAX_POINTS, replace=False)]
     u0, v0, coarse_pts = grid(n_kde)
@@ -190,6 +194,16 @@ def lda_coords(targets, outputs, labels, min_class=50, reg=1e-3):
     return ((targets - mu) @ basis.T) / norm, ((outputs.astype(float) - mu) @ basis.T) / norm
 
 
+def shared_gain(coords):
+    """RMS radius of the targets of the models whose targets spread (radius above 1% of the largest): a
+    collapsed model, whose targets sit at the origin, would only shrink the gain, by an amount that depends on
+    how many models are drawn. `coords`: {arm: (targets, outputs)} of lda_coords."""
+    r2 = {a: (t ** 2).sum(1).mean() for a, (t, _) in coords.items()}
+    top = max(r2.values())
+    return float(np.sqrt(np.mean(np.concatenate([(t ** 2).sum(1) for a, (t, _) in coords.items()
+                                                 if r2[a] > 1e-4 * top]))))
+
+
 def lda_sphere(coords, gain):
     """Plane → sphere (gnomonic): (a, b) ↦ unit(gain, a, b). The origin, where a collapsed model sits,
     is one pole; `gain` is one constant shared by every model."""
@@ -228,12 +242,12 @@ def figure(points, out, kappa, face_peak=False):
         cb.set_ticks([])
         cb.outline.set_visible(False)
     for ext in ("pdf", "png"):
-        fig.savefig(out.with_suffix(f".{ext}"), dpi=300, facecolor="white")
+        fig.savefig(out.with_suffix(f".{ext}"), dpi=DPI, facecolor="white")
     plt.close(fig)
 
 
 def main():
-    global MAX_POINTS, N_KDE
+    global MAX_POINTS, N_KDE, N_RENDER, DPI
     p = argparse.ArgumentParser()
     p.add_argument("--npz", required=True)
     p.add_argument("--out_dir", default="results/paper_figures")
@@ -242,11 +256,13 @@ def main():
     p.add_argument("--kappa", type=float, default=KAPPA_GLOBAL, help="vMF bandwidth of the pooled figure")
     p.add_argument("--max_points", type=int, default=MAX_POINTS, help="outputs used for each density")
     p.add_argument("--n_kde", type=int, default=N_KDE, help="density grid size")
+    p.add_argument("--n", type=int, default=N_RENDER, help="render grid of each sphere")
+    p.add_argument("--dpi", type=int, default=DPI, help="resolution of the rasterized spheres, PDF included")
     p.add_argument("--arms", nargs="*", default=None, help="models to show (default: all three)")
     p.add_argument("--projection", choices=["svd", "lda"], default="svd",
                    help="pooled figure: top singular directions, or the directions separating the POS tags")
     args = p.parse_args()
-    MAX_POINTS, N_KDE = args.max_points, args.n_kde
+    MAX_POINTS, N_KDE, N_RENDER, DPI = args.max_points, args.n_kde, args.n, args.dpi
     data = np.load(args.npz)
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -256,9 +272,9 @@ def main():
         pooled = {arm: global_outputs(data[f"{arm}/global/targets"], data[f"{arm}/global/outputs"]) for arm in arms}
     else:
         coords = {arm: lda_coords(data[f"{arm}/global/targets"], data[f"{arm}/global/outputs"], data["global/upos"])
-                  for arm in arms}
-        gain = np.sqrt(np.mean(np.concatenate([(t ** 2).sum(1) for t, _ in coords.values()])))   # shared
-        pooled = {arm: lda_sphere(o, gain) for arm, (_, o) in coords.items()}
+                  for arm, _ in PANELS if f"{arm}/global/targets" in data}
+        gain = shared_gain(coords)                     # every model in the file, drawn or not
+        pooled = {arm: lda_sphere(coords[arm][1], gain) for arm in arms}
     if pooled:
         name = "fig_sphere_global" + ("_lda" if args.projection == "lda" else "")
         name += "" if len(arms) == len(PANELS) else "_" + "_".join(a.split("_")[0] for a in arms)

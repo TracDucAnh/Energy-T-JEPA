@@ -6,8 +6,8 @@
 # are in report.md (analyze_full_metric.py report).
 #
 #   python src/analyze_scale_beyond.py --arms energy_topk_K16b15 mse_topk bert_mlm \
-#       --runs 1M=runs/full_metric_1M@50 10M=runs/full_metric_10M@30 100M=runs/scale_beyond_100M@10 \
-#       --out_dir results/scale_beyond_100M
+#       --runs 1M=runs/full_metric_1M@50 10M=runs/full_metric_10M@30 100M=runs/scale_beyond_100M_ep3@3 \
+#       --out_dir results/scale_beyond_100M_ep3
 #   → scaling.md, fig_scale.{png,pdf} (GLUE average and SQuAD F1 against the corpus size, log scale)
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -36,7 +36,7 @@ def sentences(tag: str) -> int:
 
 
 def parse_runs(specs):
-    """'100M=runs/scale_beyond_100M@10' → (tag, run dir, epoch)."""
+    """'100M=runs/scale_beyond_100M_ep3@3' → (tag, run dir, epoch)."""
     out = []
     for s in specs:
         tag, rest = s.split("=", 1)
@@ -70,8 +70,9 @@ def main():
 
     L = ["# Beyond 10M: the trend with the corpus size", "",
          "Frozen backbone + linear head (head seed 0, as logged), ×100, at the reported epoch of each run. "
-         "Steps: optimizer steps of 1,024 sentences behind each point; every size grows both the data and the "
-         "compute (50 epochs of 1M, 30 of 10M, 10 of 100M). Paired tests at the largest size: `report.md`.", ""]
+         "Steps: optimizer steps of 1,024 sentences behind each point. 1M → 10M grows data and compute together "
+         "(50 epochs of 1M, 30 of 10M); 10M → 100M grows the data only (30 epochs of 10M, 3 of 100M: the same "
+         "steps and schedules). Paired tests at the largest size: `report.md`.", ""]
     tags = [t for t, _, _ in runs]
     for m, _ in METRICS:
         L += [f"## {m}", "", "| model | " + " | ".join(tags) + " |", "|---|" + "---:|" * len(tags)]

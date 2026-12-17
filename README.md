@@ -86,6 +86,12 @@ plot_point_clouds.py   point cloud 2×5 (GPU: cần checkpoint)
 sphere_embeddings.py   embedding thật cho hình khối cầu (GPU)
 plot_sphere.py         hình khối cầu (CPU, từ file .npz của sphere_embeddings.py)
 qualitative_neighbors.py  ví dụ định tính: completion gần nhất của đầu ra predictor (GPU)
+uncertainty.py         uncertainty của dự đoán: collect (GPU), analyze, so 2 quy mô → docs/UNCERTAINTY_SCALES.md
+anisotropy.py          hình học lớp cuối (anisotropy, STS-B zero-shot): collect (GPU), analyze, cone, summarize
+clustering.py          từ loại không cần nhãn: k-means trên trạng thái token so với nhãn UPOS (GPU)
+finetune.py            fine-tune toàn bộ encoder trên 5 task GLUE và SQuAD: export, run (GPU), summarize
+platonic.py            căn chỉnh với mô hình ảnh trên benchmark PRH (WIT): mutual k-NN, truy hồi ít cặp
+                       → docs/ANISOTROPY.md
 ```
 
 **scripts/**:
@@ -110,6 +116,84 @@ Hình nằm trong `results/paper_figures/{main,ablations,small_scale,sphere}/`. 
 được chép vào `results/paper_figures/overleaf/`, sẵn để upload lên thư mục `figure/` trên Overleaf. Đường dẫn
 kết quả đầu vào đổi được qua biến môi trường (`RUN_10M`, `RUN_1M`, `ABL_1M`, `DIV_LOGS`, `SPHERE_NPZ`): xem đầu
 file `scripts/make_figures.sh`.
+
+## Kết quả phụ: hình học lớp cuối, dự đoán token so với dự đoán biểu diễn (10M)
+
+Đánh giá frozen đọc lớp cuối của encoder. Với BERT, lớp này đi vào softmax trên từ vựng; với T-JEPA, nó không đi vào
+readout nào. Thí nghiệm đo **anisotropy** (cosine trung bình giữa hai token không liên quan: 0 là trải đều, 1 là dồn
+vào một hình nón) và **STS-B zero-shot** (cosine của embedding câu so với điểm người chấm, không train) ở từng lớp
+của 4 checkpoint 10M (epoch 30) và một BERT chưa train, trên 2,000 câu C4 validation, 3 lần lấy mẫu. Chi tiết,
+kỳ vọng ghi trước khi chạy và lệnh chạy: [docs/ANISOTROPY.md](docs/ANISOTROPY.md). Appendix:
+`paper/anisotropy.tex` (`app:anisotropy`).
+
+![Hình nón lớp cuối](results/paper_figures/anisotropy/fig_cone.png)
+
+| Lớp 11 / 12 | anisotropy L11 | anisotropy L12 | góc trung vị L12 | STS-B L11 | STS-B L12 | STS-B L12 centered |
+|---|---|---|---|---|---|---|
+| Chưa train | 0.598 | 0.619 | 38° | 54.2 | 54.3 | 47.9 |
+| BERT | 0.766 | **0.934** | **11°** | 62.8 | **30.4** | 61.7 |
+| Data2vec | 0.566 | 0.028 | 80° | 56.4 | 50.4 | 48.7 |
+| T-JEPA MSE top-k | 0.358 | 0.431 | 44° | 56.8 | 57.1 | 52.6 |
+| Energy T-JEPA | 0.323 | 0.220 | 61° | 58.5 | 59.6 | 55.0 |
+
+- **Lớp cuối của BERT dồn trong một hình nón hẹp** (hướng trung bình giữ 91% bình phương chuẩn); lớp cuối của các
+  mô hình latent thì không.
+- **STS-B zero-shot của BERT tụt ở đúng lớp 12**: −32.5 [−36.4, −28.6] so với lớp 11, thấp hơn cả encoder chưa
+  train; Energy T-JEPA hơn BERT 29.2 [24.8, 33.7] ở lớp 12. Từ lớp 2 đến 11 BERT ngang hoặc hơn.
+- **Trừ hướng trung bình thì BERT hồi phục** (30.4 → 61.7): thông tin không mất, cái giá nằm ở hình học.
+- Đây là lợi thế của dự đoán biểu diễn nói chung (MSE top-k cũng không tụt), không riêng energy score. Mỗi mô hình
+  một lần pretrain; hình nón hình thành muộn (STS-B lớp cuối của BERT: 65.4 → 61.2 → 30.4 ở epoch 10 → 20 → 30).
+
+**Từ loại không cần nhãn** (`src/clustering.py`, `results/clustering/`): k-means (k = 17) trên lớp cuối của 14,708
+từ một-WordPiece của UD English EWT, so với nhãn UPOS thật.
+
+| 10M, epoch 30 | NMI | ARI | silhouette | NMI centered | ARI centered | POS (probe tuyến tính) |
+|---|---|---|---|---|---|---|
+| BERT | 0.28 | 0.11 | −0.111 | 0.38 | 0.19 | 94.6 |
+| Data2vec | 0.45 | 0.23 | 0.025 | 0.44 | 0.22 | 93.9 |
+| T-JEPA MSE top-k | 0.53 | 0.40 | 0.031 | 0.53 | 0.36 | 94.9 |
+| Energy T-JEPA | 0.53 | 0.36 | 0.045 | 0.52 | 0.34 | 95.8 |
+
+- Lớp cuối của BERT xếp từ loại kém xa các mô hình latent; trừ hướng trung bình chỉ lên 0.38. Probe tuyến tính vẫn
+  đọc được nhãn từ mọi mô hình: thông tin còn, nhưng không được xếp theo từ loại.
+- Hai objective T-JEPA ngang nhau khi huấn luyện đủ. Khoảng cách ở encoder trong bảng sphere (gán đúng nhóm 88.0% so
+  với 69.1%) chỉ có ở các run 1M 10 epoch; ở 1M 50 epoch là 89.5% so với 89.1%, ở 10M là 88.6% so với 87.4%.
+
+## Kết quả phụ: frozen features và fine-tune toàn bộ (10M)
+
+Fine-tune mọi trọng số của encoder kèm head tuyến tính, một công thức chung cho mọi model, không dò siêu tham số
+(AdamW 2e-5, SQuAD 3e-5; batch 32; 3 epoch, SQuAD 2 epoch; warmup 10%), 3 seed, dev set, chấm model cuối
+(`src/finetune.py`, `results/finetune_10M/`; appendix `app:finetune`).
+
+| Model | CoLA | SST-2 | MRPC | STS-B | RTE | TB fine-tune | SQuAD F1 / EM | TB frozen (5 task) | SQuAD F1 frozen |
+|---|---|---|---|---|---|---|---|---|---|
+| BERT | 48.6 | 90.6 | 83.0 | 80.3 | 56.3 | 71.8 | 80.4 / 71.8 | 60.9 | 12.3 |
+| Data2vec | 49.6 | 89.8 | 81.1 | 70.7 | 54.3 | 69.1 | 79.3 / 70.8 | 59.9 | 13.1 |
+| T-JEPA MSE top-k | 51.7 | 90.3 | 84.5 | 79.4 | 54.8 | 72.1 | 80.8 / 71.8 | 65.8 | 16.4 |
+| Energy T-JEPA | 49.6 | 90.5 | 84.3 | 79.3 | 55.6 | 71.8 | 80.3 / 71.5 | 65.7 | 17.6 |
+
+- Fine-tune xong, T-JEPA ngang BERT (chênh theo từng seed không quá 1.1 điểm trung bình hay 1.8 F1); Data2vec thấp hơn.
+- Với frozen features, T-JEPA hơn rõ: +4.8 đến 4.9 điểm trên 5 task này, +4.1 đến 5.3 F1 SQuAD, +2.7 đến 3.3 GLUE
+  với probe MLP, +27 đến 29 STS-B zero-shot ở lớp cuối. Giống I-JEPA so với MAE trên ảnh.
+
+## Kết quả phụ: căn chỉnh với mô hình ảnh (10M)
+
+Trong các mô hình latent prediction, mô hình nào giữ được nhiều hơn "cảnh" mà câu mô tả? Phép đo của Platonic
+Representation Hypothesis (Huh et al., 2024; Balestriero & LeCun, 2026): cặp ảnh–chú thích WIT (1,024 và 4,096),
+mutual k-NN giữa lớp cuối đóng băng và DINOv2 / CLIP, không fit ánh xạ (`src/platonic.py`, `results/platonic_10M_v2/`,
+appendix `app:platonic`).
+
+| Model | WIT-1024 DINOv2 | WIT-1024 CLIP | WIT-4096 DINOv2 | WIT-4096 CLIP | R@1 DINOv2 (1,000 cặp) | R@1 CLIP |
+|---|---|---|---|---|---|---|
+| Chưa train | 0.028 | 0.030 | 0.015 | 0.019 | 0.018 | 0.021 |
+| BERT (token) | 0.065 | 0.089 | 0.043 | 0.058 | 0.061 | 0.130 |
+| Data2vec | 0.051 | 0.063 | 0.030 | 0.038 | 0.031 | 0.057 |
+| T-JEPA MSE top-k | 0.062 | 0.080 | 0.039 | 0.052 | 0.047 | 0.104 |
+| Energy T-JEPA | 0.074 | 0.092 | 0.045 | 0.060 | 0.048 | 0.107 |
+
+- Energy > MSE top-k > Data2vec ở cả 32 cấu hình (2 bộ × 2 encoder ảnh × k = 5, 10, 20, 50 × thô/centered), mọi CI
+  ghép cặp không chứa 0; WIT-4096, k = 10: Energy − MSE = +0.0057 (DINOv2), +0.0078 (CLIP).
+- Không vượt token prediction: BERT ngang Energy ở k = 10; với ánh xạ fit trên 1,000 cặp, Energy = MSE và BERT cao hơn.
 
 ## Chạy
 

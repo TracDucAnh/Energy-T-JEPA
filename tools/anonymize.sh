@@ -38,8 +38,11 @@ FIGURES=(
   fig_small_dynamics.png=results/full_metric_1M/paper_figures/fig_small_dynamics.png
   fig_small_centroid.png=results/full_metric_1M/paper_figures/fig_small_centroid.png
   fig_sphere.png=results/paper_figures/figures_pos/fig_sphere_global_lda_mse_energy.png
+  fig_sphere_annotated.png=results/paper_figures/figures_pos/fig_sphere_annotated.png
+  fig_cone.png=results/paper_figures/anisotropy/fig_cone.png
+  fig_anisotropy.png=results/paper_figures/anisotropy/fig_anisotropy.png
+  fig_uncertainty_scales.png=results/paper_figures/uncertainty/fig_uncertainty_scales.png
   threebody.gif=results/paper_figures/sphere_video/threebody.gif
-  threebody.mp4=results/paper_figures/sphere_video/threebody.mp4
 )
 
 # drop every PNG text / time / EXIF chunk (draw.io embeds its whole source, file name and browser in tEXt)

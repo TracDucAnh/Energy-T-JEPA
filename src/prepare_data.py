@@ -10,6 +10,8 @@
 #   meta.json
 #
 #   python src/prepare_data.py --out_dir data/c4_sentences
+#   python src/prepare_data.py --out_dir data/c4_heldout --split validation --num_train 0   # held out of every
+#       corpus built from C4's train split (1M, 10M): probes for checkpoints of any scale (uncertainty.py)
 # ─────────────────────────────────────────────────────────────────────────────
 
 from __future__ import annotations
@@ -71,6 +73,7 @@ def main():
     p.add_argument("--out_dir", default="data/c4_sentences")
     p.add_argument("--dataset", default="allenai/c4")
     p.add_argument("--dataset_config", default="en")
+    p.add_argument("--split", default="train", help="C4 split to stream; validation is disjoint from train")
     p.add_argument("--num_train", type=int, default=1_000_000)
     p.add_argument("--num_val", type=int, default=20_000)
     p.add_argument("--min_words", type=int, default=6)
@@ -84,7 +87,7 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
     target = args.num_train + args.num_val
 
-    ds = load_dataset(args.dataset, args.dataset_config, split="train", streaming=True)
+    ds = load_dataset(args.dataset, args.dataset_config, split=args.split, streaming=True)
     seen, sentences = set(), []
     for s in iter_sentences(ds, args.min_words, args.max_words):
         h = hash(s.lower())
@@ -103,9 +106,11 @@ def main():
 
     tokenizer = BertTokenizerFast.from_pretrained(args.tokenizer)
     tokenizer.save_pretrained(out_dir / "tokenizer")
-    meta = dict(source=f"{args.dataset}/{args.dataset_config}", tokenizer=args.tokenizer,
+    meta = dict(source=f"{args.dataset}/{args.dataset_config}/{args.split}", tokenizer=args.tokenizer,
                 max_length=args.max_length)
     for split, sents in splits.items():
+        if not sents:                                   # --num_train 0: a validation-only corpus
+            continue
         with open(out_dir / f"{split}.txt", "w", encoding="utf-8") as f:
             for i in range(0, len(sents), 100_000):
                 f.write("\n".join(sents[i:i + 100_000]) + "\n")

@@ -29,7 +29,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from plot_sphere import CMAP, GAMMA, PANELS, kde, lda_coords, lda_sphere, rotation, unit
+from plot_sphere import CMAP, GAMMA, PANELS, kde, lda_coords, lda_sphere, rotation, shared_gain, unit
 
 ELEV = np.radians(18)
 FONTS = Path(__file__).resolve().parent.parent / "fonts"
@@ -180,7 +180,7 @@ def main():
     titles = dict(PANELS)
     coords = {arm: lda_coords(data[f"{arm}/global/targets"], data[f"{arm}/global/outputs"], data["global/upos"])
               for arm in arms}
-    gain = np.sqrt(np.mean(np.concatenate([(t ** 2).sum(1) for t, _ in coords.values()])))   # shared
+    gain = shared_gain(coords)
     rng, tex = np.random.default_rng(0), {}
     for arm in arms:
         pts = lda_sphere(coords[arm][1], gain)

@@ -10,7 +10,8 @@
 #                                   (noise_dim = 0: identical samples, repulsion 0, i.e. point regression
 #                                   with loss d^β; K = 2 is the smallest K the energy score accepts)
 #   E  pretraining seeds            <arm>_seed1, <arm>_seed2 for bert_mlm, mse_topk, energy_K16_beta1.5
-#                                   (seed 0: the arm without suffix)
+#                                   (seed 0: the arm without suffix); d2v_seed1, d2v_seed2 on request
+#                                   (uncertainty quantification, UNCERTAINTY.md; not in DEFAULT_ARMS)
 #   F  predictor                    mse_topk_linear: T-JEPA MSE top-k with Data2vec's linear head
 #   references                      mse_topk, bert_mlm, energy_K16_beta1.5: imported from $SOURCE_DIR
 #                                   (runs/full_metric_<N>) when their config is identical
@@ -36,7 +37,7 @@ source scripts/study_lib.sh   # budget, folders, work queue, run_study, scale_ar
 
 SOURCE_DIR=${SOURCE_DIR:-runs/full_metric_$SCALE}   # finished arms with the same config are imported
 
-# <base>[_seed<n>] → config overrides; base: bert_mlm | mse_topk | mse_topk_linear | energy[_K<n>][_beta<b>][_noise<d>]
+# <base>[_seed<n>] → config overrides; base: bert_mlm | mse_topk | mse_topk_linear | d2v | energy[_K<n>][_beta<b>][_noise<d>]
 arm_overrides() {
   local arm=$1 seed="" tok key val out
   if [[ $arm =~ ^(.+)_seed([0-9]+)$ ]]; then
@@ -47,6 +48,7 @@ arm_overrides() {
     bert_mlm)        echo "$(scale_arm_overrides bert_mlm)$seed"; return 0 ;;
     mse_topk)        echo "$(scale_arm_overrides mse_topk)$seed"; return 0 ;;
     mse_topk_linear) echo "$(scale_arm_overrides mse_topk) model.predictor=linear$seed"; return 0 ;;
+    d2v)             echo "$(scale_arm_overrides d2v)$seed"; return 0 ;;
   esac
   [[ $arm == energy_* ]] || { echo "unknown arm $1" >&2; return 1; }
   out="loss.objective=energy loss.beta=1.0 loss.num_samples=4 model.target=data2vec model.target_top_k=8"
