@@ -91,6 +91,8 @@ anisotropy.py          hình học lớp cuối (anisotropy, STS-B zero-shot): c
 clustering.py          từ loại không cần nhãn: k-means trên trạng thái token so với nhãn UPOS (GPU)
 finetune.py            fine-tune toàn bộ encoder trên 5 task GLUE và SQuAD: export, run (GPU), summarize
 platonic.py            căn chỉnh với mô hình ảnh trên benchmark PRH (WIT): mutual k-NN, truy hồi ít cặp
+frozen_uses.py         encoder đóng băng không fine-tune: embedding zero-shot (STS, câu trùng, gom cụm), probe ít nhãn (GPU)
+hubness.py             hubness của lớp cuối: k-occurrence trên câu và token, raw và centered (GPU)
                        → docs/ANISOTROPY.md
 ```
 
@@ -104,6 +106,69 @@ run_ablation.sh        ablation K, β của Energy T-JEPA → docs/ABLATION.md
 run_ablation_extra.sh  ablation bổ sung: noise, linear head, seed → docs/ABLATIONS_EXTRA.md
 make_figures.sh        vẽ lại mọi hình của paper và gom PDF cho Overleaf (xem dưới)
 ```
+
+## Lý thuyết kiểm chứng bằng máy (Lean 4)
+
+Thư mục `lean/` formalize các mệnh đề trong appendix lý thuyết bằng Lean 4 + Mathlib:
+- squared error học centroid ở hai tầng;
+- energy score học phân phối các completion, và centroid là nghiệm thua chặt;
+- `β = 2` chính là squared error;
+- cận collision entropy;
+- residual theo context;
+- cận đường kính.
+
+Mọi định lý đều compile. Mỗi định lý chỉ phụ thuộc ba tiên đề chuẩn (`propext`, `Classical.choice`, `Quot.sound`);
+không có `sorry`. Kết quả duy nhất lấy từ tài liệu là đặc trưng của energy distance (Székely và Rizzo, 2013). Nó được nêu
+thành giả thiết tường minh `EnergyDistanceCharacterization`, không khai báo `axiom`. Bảng đối chiếu label trong paper với
+tên định lý, phạm vi và cách kiểm tra (`lake exe cache get && lake build && lake env lean Check.lean`) nằm trong
+[lean/README.md](lean/README.md). Lần kiểm tra cho paper chạy trên một máy CPU (Modal).
+
+**Kết quả kiểm tra** (Lean v4.38.0-rc1, Mathlib commit `2d8fc53`, 2026-12-18): build thành công, 9 kết quả trong paper (cùng dạng cặp của V)
+tương ứng 17 định lý, tất cả chỉ dựa trên ba tiên đề chuẩn.
+
+| Paper | Nội dung | Định lý Lean |
+|---|---|---|
+| `prop:mse` | Squared error = ‖y − μ‖² + V | `sq_error_decomp` |
+| setup | Pairwise form of V | `spread_pairwise` |
+| `cor:two-level`(a) | Unique minimizer μ; μ strictly inside the sphere, equal to no completion | `sq_error_min_iff`, `centroid_inside`, `centroid_ne_completion` |
+| `cor:two-level`(b) | V = 0 only if all completions coincide | `spread_eq_zero_iff` |
+| `prop:residual` | Residual over contexts; zero iff the target is a function of the context | `residual_decomp`, `residual_eq_zero_iff` |
+| `cor:diameter` | Concentrated law ⇒ near-valid centroid | `mean_sub_le`, `norm_mean_ge` |
+| `prop:collision` | Pair-mass floor ½ Δ^β (1 − 2^(−H₂)), for every β > 0 | `collision_floor`, `collision_entropy_identity` |
+| `prop:es` | Energy score = ½ energy distance + const; P is the unique minimizer | `score_decomp`, `score_min`, `score_eq_min_iff` |
+| `cor:es-centroid` | Every point predictor, the centroid included, is strictly worse | `point_strictly_suboptimal` |
+| `rem:beta2` | At β = 2 the score is ‖m_F − μ_P‖² + V_P (sees only the mean) | `score_two` |
+
+```
+✔ Built EnergyTJEPA.Centroid
+✔ Built EnergyTJEPA.Collision
+✔ Built EnergyTJEPA.EnergyScore
+✔ Built EnergyTJEPA
+Build completed successfully (18491 jobs).
+
+$ lake env lean Check.lean
+'EnergyTJEPA.sq_error_decomp' depends on axioms: [propext, Classical.choice, Quot.sound]
+'EnergyTJEPA.spread_pairwise' depends on axioms: [propext, Classical.choice, Quot.sound]
+'EnergyTJEPA.sq_error_min_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+'EnergyTJEPA.centroid_inside' depends on axioms: [propext, Classical.choice, Quot.sound]
+'EnergyTJEPA.centroid_ne_completion' depends on axioms: [propext, Classical.choice, Quot.sound]
+'EnergyTJEPA.spread_eq_zero_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+'EnergyTJEPA.residual_decomp' depends on axioms: [propext, Classical.choice, Quot.sound]
+'EnergyTJEPA.residual_eq_zero_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+'EnergyTJEPA.mean_sub_le' depends on axioms: [propext, Classical.choice, Quot.sound]
+'EnergyTJEPA.norm_mean_ge' depends on axioms: [propext, Classical.choice, Quot.sound]
+'EnergyTJEPA.collision_floor' depends on axioms: [propext, Classical.choice, Quot.sound]
+'EnergyTJEPA.collision_entropy_identity' depends on axioms: [propext, Classical.choice, Quot.sound]
+'EnergyTJEPA.score_decomp' depends on axioms: [propext, Classical.choice, Quot.sound]
+'EnergyTJEPA.score_min' depends on axioms: [propext, Classical.choice, Quot.sound]
+'EnergyTJEPA.score_eq_min_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+'EnergyTJEPA.point_strictly_suboptimal' depends on axioms: [propext, Classical.choice, Quot.sound]
+'EnergyTJEPA.score_two' depends on axioms: [propext, Classical.choice, Quot.sound]
+```
+
+Chưa formalize: Lemma `lem:dpi` (của công trình trước) và `prop:info-residual` (cần entropy và mutual information),
+tính không chệch của estimator (`rem:estimator`), phần lập luận định tính ảnh/text.
+
 
 ## Vẽ lại hình của paper
 
@@ -175,6 +240,46 @@ Fine-tune mọi trọng số của encoder kèm head tuyến tính, một công 
 - Fine-tune xong, T-JEPA ngang BERT (chênh theo từng seed không quá 1.1 điểm trung bình hay 1.8 F1); Data2vec thấp hơn.
 - Với frozen features, T-JEPA hơn rõ: +4.8 đến 4.9 điểm trên 5 task này, +4.1 đến 5.3 F1 SQuAD, +2.7 đến 3.3 GLUE
   với probe MLP, +27 đến 29 STS-B zero-shot ở lớp cuối. Giống I-JEPA so với MAE trên ảnh.
+
+## Kết quả phụ: encoder đóng băng không fine-tune (10M)
+
+Embedding câu không huấn luyện gì (mean pooling lớp cuối, cosine; kiểu MTEB): STS12–16 và SICK-R (Spearman trung bình),
+SprintDuplicateQuestions (average precision), tiêu đề 20 Newsgroups (k-means NMI); raw và sau khi trừ embedding trung
+bình (cent.). Ít nhãn: linear probe trên 100 hoặc 1,000 ví dụ của SST-2 và QNLI, 10 lần rút chung cho mọi mô hình
+(`src/frozen_uses.py`, `results/frozen_uses_10M_3seeds/`; appendix `app:frozen-uses`).
+
+| Model | STS raw | STS cent. | Dup. raw | Dup. cent. | Clust. raw | Clust. cent. | SST-2 n=100 | n=1000 | QNLI n=100 | n=1000 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| BERT | 26.1 | 48.3 | 8.6 | 16.1 | 20.8 | 22.8 | 71.7 | 79.1 | 55.7 | 62.3 |
+| Data2vec | 41.9 | 43.4 | 28.9 | 35.2 | 14.9 | 14.4 | 67.0 | 75.9 | 59.9 | 64.8 |
+| T-JEPA MSE top-k | 48.3 | 52.0 | 32.8 | 44.6 | 19.8 | 20.5 | 72.0 | 80.6 | 58.6 | 64.7 |
+| Energy T-JEPA | **50.7** | **53.1** | **34.1** | **47.6** | **23.4** | **23.6** | 71.8 | 79.8 | 58.4 | 64.8 |
+
+Trung bình qua 3 seed đánh giá (k-means, pool và các lần rút few-shot; STS và câu trùng là tất định).
+Energy T-JEPA trừ BERT (95% paired bootstrap): STS +24.6 [+23.1, +26.1] raw, +4.8 [+3.9, +5.6] centered; câu hỏi trùng
++25.6 raw, +31.5 centered; gom cụm +2.6 [+2.1, +3.3] raw; QNLI +2.7 (n=100), +2.5 (n=1000); SST-2 hòa ở n=100, +0.7
+[+0.1, +1.3] ở n=1000. Energy T-JEPA cao nhất ở mọi cột zero-shot; MSE top-k và Data2vec thua BERT ở gom cụm.
+Energy trừ MSE: STS +2.4 [+1.7, +3.1] raw, +1.1 centered; gom cụm +3.6 [+3.1, +4.0]; câu trùng +1.4 [−0.8, +3.5] raw
+(chưa chắc), +3.0 centered; ít nhãn hai bên ngang nhau (MSE nhỉnh hơn ở SST-2 n=1000). Kỳ vọng được ghi trước trong
+header của script, và đều đạt.
+
+## Kết quả phụ: hubness của lớp cuối (10M)
+
+k = 10, cosine, 8,000 câu (STS và tiêu đề 20 Newsgroups) và 8,000 token (UD EWT), trung bình qua 5 lần rút điểm
+(`src/hubness.py`, `results/hubness_10M/`; appendix `app:hubness`). Skew: độ lệch của k-occurrence (0 = không có hub);
+top 1%: tỉ lệ ô láng giềng bị 1% điểm "hot" nhất chiếm (%). Càng thấp càng tốt.
+
+| Model | Sentences skew raw | cent. | top 1% | Tokens skew raw | cent. | top 1% |
+|---|---|---|---|---|---|---|
+| BERT | 5.57 | 4.86 | 8.9 | 37.2 | 1.29 | 20.9 |
+| Data2vec | **2.22** | 1.84 | **5.4** | **0.75** | **0.74** | **2.8** |
+| T-JEPA MSE top-k | 3.25 | 2.09 | 7.0 | 1.92 | 0.83 | 4.6 |
+| Energy T-JEPA | 2.54 | **1.73** | 6.0 | 1.01 | 0.79 | 3.2 |
+
+BERT nhiều hub nhất ở mọi cột; mọi mô hình latent ít hơn ở cả 5 lần rút. Ở token, 1% token chiếm 20.9% ô láng giềng
+của BERT so với 3.2% của Energy; trừ trung bình gỡ được phần lớn ở token nhưng không ở câu (4.86 so với 1.73).
+Energy ít hub hơn MSE ở mọi chỉ số, mọi lần rút; Data2vec (lớp cuối đẳng hướng nhất) ít hub nhất, Energy thứ hai.
+Antihub không theo xu hướng ở câu (MSE 6.1% so với BERT 5.6% raw).
 
 ## Kết quả phụ: căn chỉnh với mô hình ảnh (10M)
 

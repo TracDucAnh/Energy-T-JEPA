@@ -274,3 +274,27 @@ appendix (`tab:aniso-pos`) và README.
 - Energy và MSE top-k ngang nhau khi huấn luyện đủ (NMI 0.53 cả hai ở 10M). Khoảng cách ở encoder của bảng sphere
   (88.0% so với 69.1%, đúng cả ở đủ chiều) chỉ có ở các run 1M 10 epoch; 1M 50 epoch: 89.5% so với 89.1%; 10M: 88.6%
   so với 87.4%. Đã thêm câu cảnh báo vào appendix sphere.
+
+
+## Encoder đóng băng không fine-tune (`src/frozen_uses.py`)
+
+Xem README, mục "encoder đóng băng không fine-tune". Kết quả: `results/frozen_uses_10M_3seeds/frozen_uses_10M.md`.
+
+| Model | STS raw | STS cent. | Dup. raw | Dup. cent. | Clust. raw | Clust. cent. | SST-2 n=100 | n=1000 | QNLI n=100 | n=1000 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| BERT | 26.1 | 48.3 | 8.6 | 16.1 | 20.8 | 22.8 | 71.7 | 79.1 | 55.7 | 62.3 |
+| Data2vec | 41.9 | 43.4 | 28.9 | 35.2 | 14.9 | 14.4 | 67.0 | 75.9 | 59.9 | 64.8 |
+| T-JEPA MSE top-k | 48.3 | 52.0 | 32.8 | 44.6 | 19.8 | 20.5 | 72.0 | 80.6 | 58.6 | 64.7 |
+| Energy T-JEPA | **50.7** | **53.1** | **34.1** | **47.6** | **23.4** | **23.6** | 71.8 | 79.8 | 58.4 | 64.8 |
+
+
+## Hubness (`src/hubness.py`)
+
+Xem README, mục "hubness của lớp cuối". Kết quả: `results/hubness_10M/`.
+
+| Model | Sentences skew raw | cent. | top 1% | Tokens skew raw | cent. | top 1% |
+|---|---|---|---|---|---|---|
+| BERT | 5.57 | 4.86 | 8.9 | 37.2 | 1.29 | 20.9 |
+| Data2vec | **2.22** | 1.84 | **5.4** | **0.75** | **0.74** | **2.8** |
+| T-JEPA MSE top-k | 3.25 | 2.09 | 7.0 | 1.92 | 0.83 | 4.6 |
+| Energy T-JEPA | 2.54 | **1.73** | 6.0 | 1.01 | 0.79 | 3.2 |

@@ -44,13 +44,15 @@ if [ "${SPHERE:-0}" = 1 ]; then
   log "sphere (POS-balanced LDA, MSE vs energy) → $OUT/sphere"
   $PYTHON src/plot_sphere.py --npz "$SPHERE_NPZ" --no_probes --projection lda \
     --arms mse_topk energy_topk_K16b15 --kappa 100 --max_points 40000 --n_kde 300 --out_dir "$OUT/sphere"
+  log "Figure 1 (annotated spheres, MSE top-k vs energy) → $OUT/sphere"
+  $PYTHON src/plot_sphere_slide.py --npz "$SPHERE_NPZ" --hook --out "$OUT/sphere/fig_sphere_hook_annotated.png"
 fi
 
 # the PDFs included by paper/*.tex, flat, for figure/ on Overleaf
 mkdir -p "$OUT/overleaf"
 for f in main/fig_main_delta main/fig_main_centroid main/fig_divergence \
          ablations/fig_abl_mechanism ablations/fig_abl_merge ablations/fig_abl_compute \
-         small_scale/fig_small_dynamics small_scale/fig_small_centroid sphere/fig_sphere_global_lda_mse_energy; do
+         small_scale/fig_small_dynamics small_scale/fig_small_centroid sphere/fig_sphere_hook_annotated; do
   [ -f "$OUT/$f.pdf" ] && cp "$OUT/$f.pdf" "$OUT/overleaf/"
 done
 log "PDFs for Overleaf: $OUT/overleaf/ ($(ls "$OUT/overleaf" | wc -l | tr -d ' ') files)"

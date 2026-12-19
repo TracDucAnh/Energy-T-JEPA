@@ -1,0 +1,10 @@
+name = "EnergyTJEPA"
+defaultTargets = ["EnergyTJEPA"]
+
+[[require]]
+name = "mathlib"
+git = "https://github.com/leanprover-community/mathlib4.git"
+rev = "2d8fc53e1d3fd63066be10b01d3b9fd0d34ab7a0"  # Mathlib master, 2026-12-18
+
+[[lean_lib]]
+name = "EnergyTJEPA"

@@ -10,6 +10,58 @@ Script: `scripts/run_scale_beyond.sh`. Phân tích: `src/analyze_scale_beyond.py
 
 ---
 
+## 0. Kỳ vọng ghi trước khi chạy (2026-12-18)
+
+**Vì sao thí nghiệm này quyết định claim chính.** Khoảng cách GLUE ở 10M (+4.3) phần lớn đến từ việc BERT tụt ở epoch 30.
+Số đọc từ `runs/full_metric_10M/logs/*/train.log`, GLUE avg với head seed 0:
+
+| Model | ep 10 | ep 20 | ep 30 |
+|---|---:|---:|---:|
+| BERT | 65.2 | **65.4** | 62.8 |
+| T-JEPA MSE top-k | 65.2 | 66.6 | **67.1** |
+| Energy T-JEPA (K16, β1.5) | 65.0 | 66.3 | 67.0 |
+
+- Ở epoch 20, MSE chỉ hơn BERT 1.2. Lấy điểm tốt nhất của từng model thì MSE hơn 1.7.
+- Lần chạy 10 epoch bị hỏng có lịch LR khác nên không so sánh trực tiếp được. Ở đó, sau khoảng 195k bước trên dữ liệu
+  mới, BERT đạt 66.7 so với 65.6 của MSE.
+- Các lợi thế ổn định qua mọi epoch và mọi quy mô:
+  - POS: +0.4 đến +1.6;
+  - SQuAD F1: +4 đến +7;
+  - STS-B zero-shot (anisotropy).
+
+**Kỳ vọng ở 100M × 3** (một seed, so ở epoch 3, paired test với 5 head seed):
+
+| Kết cục | Điều kiện | Cách viết vào bài |
+|---|---|---|
+| (A) Lợi thế giữ | GLUE: ours − BERT ≥ +1 và có ý nghĩa | "không phải do lặp dữ liệu". Claim chính mạnh lên rõ. |
+| (B) GLUE hòa, token và QA vẫn hơn | \|Δ GLUE\| < 1, POS/SQuAD vẫn hơn | "ngang MLM trên GLUE, hơn ở token và QA, không tái tạo token". Đây chính là điều kiện của "thay thế khả thi". Phải viết lại: lợi thế GLUE ở 10M xuất hiện khi dữ liệu bị lặp. |
+| (C) BERT hơn | Δ GLUE ≤ −1 và có ý nghĩa | Không đưa vào bài. Scale up được để là vấn đề mở (xem quyết định bên dưới). |
+
+**Quyết định của tác giả (2026-12-18):** nếu kết quả đủ tốt (A, hoặc B nếu đủ mạnh) thì cân nhắc đưa vào bài; nếu
+chiều hướng xấu thì không đưa vào, và để scale up là vấn đề mở. Khi đó câu trong limitations không được viết
+"untested" nữa, mà viết là vấn đề mở.
+
+**Vì sao 3 epoch là đủ cho câu hỏi này:**
+- Thiết kế cố định compute (cùng 293k bước như 10M) và chỉ đổi một biến: dữ liệu mới thay cho dữ liệu lặp.
+- 100M câu, khoảng 26 token mỗi câu, tức khoảng 2.6B token. Con số này cùng bậc với corpus của BERT gốc (3.3B từ).
+- 3 epoch là chế độ dữ liệu dồi dào, đúng thông lệ pretraining hiện nay.
+- Thứ còn nhỏ là compute: khoảng 8B token đã xem, khoảng 6% BERT-base gốc. Tăng epoch đồng nghĩa với tăng compute, và
+  cần chỉnh lại công thức LR, vì run 10 epoch đã diverge. Đó là một thí nghiệm khác.
+
+Dự đoán trước khi chạy: (B) khả năng cao nhất, (A) và (C) ít hơn. Báo cáo cả điểm ở epoch cuối (quy tắc của bài) lẫn
+điểm tốt nhất của từng model.
+
+**Kế hoạch tiết kiệm, theo giai đoạn:**
+1. **Giai đoạn 1, quyết định claim MLM:** `ARMS="bert_mlm mse_topk"`, khoảng 23 GPU-giờ, chạy song song trên hai GPU,
+   khoảng 13 giờ. Chỉ T-JEPA MSE top-k mang câu hỏi "thay thế MLM" (target là phần đóng góp chính so với BERT).
+2. **Giai đoạn 2, chỉ chạy nếu ra (A) hoặc (B):** `ARMS="energy_topk_K16b15"`, khoảng 38 GPU-giờ. Giai đoạn này trả lời
+   Energy so với MSE ở 100M, không trả lời câu hỏi về MLM.
+3. Đánh giá downstream mất khoảng 2 phút mỗi epoch, không đáng để cắt. Giữ đánh giá ở epoch 1, 2, 3: chúng cùng số bước
+   và cùng LR với epoch 10, 20, 30 của run 10M, nên cho ba cặp điểm "dữ liệu lặp so với dữ liệu mới". Đây là hình chính
+   của phần này.
+
+---
+
 ## 1. Thiết kế
 
 | | Run 10M (đã có) | **Run này** |
