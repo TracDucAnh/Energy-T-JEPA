@@ -304,11 +304,12 @@ def cone(args):
     its density p(θ) (Gaussian kernel, `--bandwidth` degrees) is swept evenly around the axis (the azimuth is not
     measured) and along unit rays. Color: the density of these rays in the projected cone, each ray point weighted by
     r² so that it measures rays per solid angle, not their convergence at the apex; relative to each cone's highest
-    density: orange where the rays bundle, fading to the dark purple of the empty cone. Edges darkened: a solid."""
+    density: orange where the rays bundle, fading to the dark purple of the empty cone. Edges darkened: a solid.
+    --hook: Figure 1, panels (a, b) above the spheres: column width, BERT and Energy T-JEPA, fig_cone_hook."""
     import matplotlib.pyplot as plt
     from matplotlib.path import Path as MPath
     import plot_sphere as ps
-    from analyze_run import INK, MUTED, TEXT_W
+    from analyze_run import COL_W, INK, MUTED, TEXT_W
     out = Path(args.out_dir)
     arms = [a for a in args.arms if (out / f"layers_{a}.npz").exists()]
     f = -ps.view_dir()                                                # orthographic camera of the sphere figures
@@ -319,8 +320,30 @@ def cone(args):
     nx, ny = px, int(px * (Y1 - Y0) / (X1 - X0))
     gx, gy = np.meshgrid(np.linspace(X0, X1, nx), np.linspace(Y0, Y1, ny))
     grid = np.stack([gx.ravel(), gy.ravel()], 1)
-    n, W = len(arms), TEXT_W
-    fig, axes = plt.subplots(1, n, figsize=(W, W / n * (Y1 - Y0) / (X1 - X0) + 0.5), squeeze=False)
+    n, W = len(arms), (COL_W if args.hook else TEXT_W)
+    f_title, f_label = (8.5, 6.5) if args.hook else (10, 8.5)
+    titles = {BERT: "(a) BERT", ENERGY: "(b) Energy T-JEPA top-$k$"} if args.hook else NAMES
+    subtitles = {BERT: "masked language modeling", ENERGY: "latent prediction"}
+
+    def solid(t):
+        """Silhouette (convex hull) and rim of the cone of half-angle t with its spherical cap, projected."""
+        u = np.linspace(0, 2 * np.pi, 120)
+        T, U = np.meshgrid(np.linspace(0, t, 30), u)
+        rim3 = np.stack([np.sin(t) * np.cos(u), np.sin(t) * np.sin(u), np.full_like(u, np.cos(t))], -1)
+        cap = np.stack([np.sin(T) * np.cos(U), np.sin(T) * np.sin(U), np.cos(T)], -1).reshape(-1, 3)
+        return _hull(proj(np.concatenate([cap, np.zeros((1, 3)), rim3]))), proj(rim3)
+
+    if args.hook:                     # two equal columns aligned with the spheres below, one scale: every panel spans
+        tops = [np.radians(min(np.percentile(cone_coords(np.load(out / f"layers_{a}.npz")[f"tok_L{args.layer}"])[1],
+                                             100 * args.cover), 89.0)) for a in arms]
+        ghost, ghost_rim = solid(max(tops))                           # the widest cone, drawn dashed behind the others
+        (gx0, gy0), (gx1, gy1) = ghost.min(0), ghost.max(0)
+        gpad = 0.03 * (gy1 - gy0)
+        box = (gx0 - gpad, gx1 + gpad, gy0 - gpad, gy1 + gpad)
+        fig_h = (W / n) * (box[3] - box[2]) / (box[1] - box[0]) + 0.34          # + two title lines
+        fig, axes = plt.subplots(1, n, figsize=(W, fig_h), squeeze=False)
+    else:
+        fig, axes = plt.subplots(1, n, figsize=(W, W / n * (Y1 - Y0) / (X1 - X0) + 0.5), squeeze=False)
     stats = {}
     rng = np.random.default_rng(0)
     for ax, a in zip(axes[0], arms):
@@ -366,19 +389,51 @@ def cone(args):
         rgb = rgb * (1 - 0.6 * line[..., None])
         rgb = rgb * (0.6 + 0.4 * np.clip(dist / 0.18, 0, 1) ** 0.5)[..., None]
         img = np.concatenate([rgb, inside[..., None].astype(float)], -1)
-        ax.imshow(img, origin="lower", extent=(X0, X1, Y0, Y1), interpolation="bilinear")
+        if args.hook and t < max(tops) - 1e-6:                        # the room this cone leaves empty: a pale solid
+            g_in = MPath(ghost).contains_points(grid).reshape(ny, nx)   # of the same purple, shaded toward its edges
+            g_dist = np.full(len(grid), np.inf)
+            for p0, p1 in np.stack([ghost, np.roll(ghost, -1, 0)], 1):
+                v, w = p1 - p0, grid - p0
+                cc = np.clip(w @ v / (v @ v), 0, 1)
+                g_dist = np.minimum(g_dist, np.linalg.norm(w - cc[:, None] * v, axis=1))
+            g_dist = g_dist.reshape(ny, nx)
+            mix = 0.16 + 0.22 * (1 - np.clip(g_dist / 0.35, 0, 1)) ** 1.5   # more color near the silhouette
+            pale = 1 - mix[..., None] * (1 - np.array(ps.CMAP(0.22)[:3]))
+            ax.imshow(np.concatenate([pale, g_in[..., None].astype(float)], -1), origin="lower",
+                      extent=(X0, X1, Y0, Y1), interpolation="bilinear", zorder=0)
+            edge = ps.CMAP(0.3)
+            ax.plot(*np.vstack([ghost, ghost[:1]]).T, color=edge, lw=0.7, ls=(0, (3, 2)), alpha=0.75, zorder=0.5)
+            ax.plot(*ghost_rim.T, color=edge, lw=0.5, ls=(0, (3, 2)), alpha=0.55, zorder=0.5)
+        ax.imshow(img, origin="lower", extent=(X0, X1, Y0, Y1), interpolation="bilinear", zorder=1)
         rim = proj(np.stack([np.sin(t) * np.cos(u), np.sin(t) * np.sin(u), np.full_like(u, np.cos(t))], -1))
-        ax.plot(*np.vstack([hull, hull[:1]]).T, color=INK, lw=0.6)
-        ax.plot(*rim.T, color=INK, lw=0.5, alpha=0.6)
-        ax.set_xlim(X0, X1); ax.set_ylim(Y0, Y1); ax.set_aspect("equal"); ax.axis("off")
-        ax.set_title(NAMES[a], fontsize=10, color=INK, fontweight="bold")
-        ax.text(0.5, 0.0, f"median angle {half:.0f}°, anisotropy {tok:.2f}",
-                transform=ax.transAxes, ha="center", va="top", fontsize=8.5, color=MUTED)
-    fig.subplots_adjust(left=0.01, right=0.99, top=0.88, bottom=0.1, wspace=0.04)
+        ax.plot(*np.vstack([hull, hull[:1]]).T, color=INK, lw=0.6, zorder=2)
+        ax.plot(*rim.T, color=INK, lw=0.5, alpha=0.6, zorder=2)
+        if args.hook:
+            ax.set_xlim(box[0], box[1]); ax.set_ylim(box[2], box[3])
+        else:
+            ax.set_xlim(X0, X1); ax.set_ylim(Y0, Y1)
+        ax.set_aspect("equal"); ax.set_anchor("C"); ax.axis("off")
+        if args.hook:                                                 # titles on one line, centered on the columns
+            k = arms.index(a)
+            fig.text((k + 0.5) / n, 1 - 0.01 / fig_h, titles[a], ha="center", va="top", fontsize=f_title, color=INK,
+                     fontweight="bold")
+            fig.text((k + 0.5) / n, 1 - 0.16 / fig_h, subtitles[a], ha="center", va="top", fontsize=f_label,
+                     color=MUTED)
+        else:
+            ax.set_title(titles[a], fontsize=f_title, color=INK, fontweight="bold")
+        if not args.hook:                                             # Figure 1: the caption says it
+            ax.text(0.5, 0.0, f"median angle {half:.0f}°, anisotropy {tok:.2f}",
+                    transform=ax.transAxes, ha="center", va="top", fontsize=f_label, color=MUTED)
+    if args.hook:
+        fig.subplots_adjust(left=0.01, right=0.99, top=1 - 0.32 / fig_h, bottom=0.0, wspace=0.04)
+    else:
+        fig.subplots_adjust(left=0.01, right=0.99, top=0.88, bottom=0.1, wspace=0.04)
+    name = "fig_cone_hook" if args.hook else "fig_cone"
     for ext in ("png", "pdf"):
-        fig.savefig(out / f"fig_cone.{ext}", dpi=ps.DPI, facecolor="white")
+        fig.savefig(out / f"{name}.{ext}", dpi=ps.DPI, facecolor="white")
     plt.close(fig)
-    (out / "cone.json").write_text(json.dumps(stats, indent=1))
+    if not args.hook:
+        (out / "cone.json").write_text(json.dumps(stats, indent=1))
     print(json.dumps(stats, indent=1))
 
 
@@ -470,6 +525,7 @@ def main():
     k.add_argument("--pixels", type=int, default=700, help="width of the density image")
     k.add_argument("--blur", type=float, default=5.0, help="Gaussian blur of the density, pixels")
     k.add_argument("--cover", type=float, default=0.95, help="share of the states inside the drawn cone")
+    k.add_argument("--hook", action="store_true", help="Figure 1 (a, b): column width, BERT and Energy T-JEPA")
     m = sub.add_parser("summarize")
     m.add_argument("--dirs", nargs="+", required=True)
     m.add_argument("--out_dir", required=True)

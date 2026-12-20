@@ -1,6 +1,14 @@
 # Thí nghiệm ảnh: squared error đủ cho ảnh, energy score cần cho text
 
-Thiết kế cho đoạn *Images* (`paper/further_analysis.tex`) và Appendix `app:image-text`. Code đã có (mục 8); chưa chạy.
+Thiết kế cho Appendix `app:image-exp` (`paper/further_analysis.tex`) và `app:image-text`. **Đã chạy xong** (kết quả:
+`runs/image_in1k/report_image.md`; hình `src/plot_ambiguity.py`).
+
+**Kết quả so với giả thuyết ghi trước:**
+- **H1 hụt sát nút:** ở block chuẩn, Energy − MSE = −0.59 [90% CI −0.92, −0.27], ngoài biên ±0.5; Energy không hơn.
+- **H2 bị bác bỏ:** MSE co norm trên ảnh (0.43) không nhỏ hơn text (0.31); độ trải mẫu 0.67 so với 0.71. Các thước
+  đo không cần oracle không xác nhận "ảnh tập trung".
+- **H3 đúng, rất mạnh:** Δ linear −0.6 → +3.3 → +9.8; kNN −1.1 → +5.5 → +10.0; độ trải mẫu tăng đơn điệu.
+- Trong bài, kết quả này được nối với text: ở 40% che, lợi thế SQuAD của Energy so với MSE tăng từ +1.3 lên +7.9.
 
 ---
 

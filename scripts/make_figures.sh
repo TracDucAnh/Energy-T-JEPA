@@ -48,11 +48,14 @@ if [ "${SPHERE:-0}" = 1 ]; then
   $PYTHON src/plot_sphere_slide.py --npz "$SPHERE_NPZ" --hook --out "$OUT/sphere/fig_sphere_hook_annotated.png"
 fi
 
+log "images and text as the context leaves more open → $OUT/image"
+$PYTHON src/plot_ambiguity.py --probe runs/image_in1k/probe.jsonl --out "$OUT/image/fig_ambiguity.png"
+
 # the PDFs included by paper/*.tex, flat, for figure/ on Overleaf
 mkdir -p "$OUT/overleaf"
 for f in main/fig_main_delta main/fig_main_centroid main/fig_divergence \
          ablations/fig_abl_mechanism ablations/fig_abl_merge ablations/fig_abl_compute \
-         small_scale/fig_small_dynamics small_scale/fig_small_centroid sphere/fig_sphere_hook_annotated; do
+         small_scale/fig_small_dynamics small_scale/fig_small_centroid sphere/fig_sphere_hook_annotated image/fig_ambiguity; do
   [ -f "$OUT/$f.pdf" ] && cp "$OUT/$f.pdf" "$OUT/overleaf/"
 done
 log "PDFs for Overleaf: $OUT/overleaf/ ($(ls "$OUT/overleaf" | wc -l | tr -d ' ') files)"

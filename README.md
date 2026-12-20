@@ -35,6 +35,60 @@ Chống collapse (§4): **teacher EMA** (τ 0.996 → 1) tạo target theo `mode
 
 Các run 30 epoch `ema` và `ema_beta2` trong `modal_runs/results/` dùng đúng cấu hình mặc định này.
 
+## Kết quả nổi bật (10M câu, trước thí nghiệm scale-beyond)
+
+Bài: *Energy T-JEPA: Making Joint-Embedding Predictive Architectures Work for Text, and What They Gain over Masked
+Language Modeling*.
+
+Điều kiện so sánh: cùng BERT-base, cùng 10M câu, 30 epoch, encoder đóng băng. Mọi chênh lệch dưới đây có ý nghĩa
+trong kiểm định ghép cặp (khoảng tin cậy loại trừ 0; có Holm khi so nhiều metric).
+
+**So với BERT (masked language modeling):**
+
+| | Energy T-JEPA | BERT |
+|---|---|---|
+| GLUE trung bình, linear probe | **67.0** | 62.8 |
+| SQuAD F1 | **17.6** | 12.3 |
+| GLUE trung bình, MLP probe | **71.4** | 68.4 |
+| Anisotropy lớp cuối (thấp hơn tốt hơn) | **0.22** | 0.93 |
+| STS-B zero-shot, lớp cuối | **59.6** | 30.4 |
+| Gom từ loại không cần nhãn (k-means NMI) | **0.53** | 0.28 |
+| Embedding câu không huấn luyện, trung bình 6 bộ STS | **50.7** | 26.1 |
+| Tìm câu hỏi trùng (AP), không huấn luyện | **34.1** | 8.6 |
+| Ô láng giềng bị 1% token "hot" chiếm (hubness, thấp hơn tốt hơn) | **3.2%** | 20.9% |
+
+- **Kiểm định ghép cặp:** hơn có ý nghĩa ở 7–8/13 metric, không thua metric nào.
+- **Lần đầu:** text JEPA đầu tiên chỉ dự đoán biểu diễn mà vượt MLM với frozen features.
+- **Không chỉ do hình nón:** lợi thế của embedding không huấn luyện vẫn còn sau khi trừ vector trung bình
+  (STS +4.8, câu trùng +31.5).
+- **Ít nhãn:** QNLI +2.7 (100 nhãn) và +2.5 (1,000 nhãn).
+
+**Energy score so với squared error (T-JEPA MSE top-k):**
+- **Predictor:**
+  - lấy mẫu các completion thay vì trả về centroid;
+  - độ trải khớp với sai số (spread–skill ≈ 1);
+  - bao phủ completion đúng nhiều hơn (0.66 so với 0.18).
+- **Downstream:** POS +0.9, SQuAD F1 +1.3, không thua metric nào.
+- **Lợi thế tăng khi context để ngỏ nhiều hơn:**
+  - text che 40%: SQuAD F1 +7.9;
+  - ảnh khi block che lớn dần: −0.6 → +3.3 → +9.8 linear top-1 trên ImageNet-1K.
+- **Encoder:**
+  - căn chỉnh với DINOv2/CLIP tốt hơn ở 32/32 thiết lập;
+  - embedding không huấn luyện tốt hơn (STS +2.4, gom cụm +3.6);
+  - ít hub hơn ở mọi chỉ số.
+
+**Lý thuyết:** chứng minh hai tầng suy biến về centroid, và energy score khôi phục phân phối. Các chứng minh đã được
+kiểm tra bằng Lean 4 (mục bên dưới).
+
+**Không có lợi thế, nói thẳng:**
+- **Fine-tune toàn bộ:** ngang BERT (GLUE 71.8 so với 71.8).
+- **GLUE trung bình:** Energy hòa MSE (67.0 so với 67.1).
+- **Compute:** Energy tốn gấp 2.8 lần.
+- **Hubness:** Data2vec ít hub hơn Energy.
+- **Dữ liệu lặp:** khoảng cách GLUE với BERT ở 10M một phần do BERT tụt ở epoch cuối (+1.2 ở epoch 20). Thí nghiệm
+  scale-beyond (100M câu, cùng số bước) sẽ kiểm tra điều này.
+- **Seed:** mỗi mô hình 10M chỉ có một lần pretrain.
+
 ## Cấu trúc
 
 Mọi lệnh chạy **từ thư mục gốc của repo**. Các script trong `scripts/` tự `cd` về gốc và đưa `src/` vào
@@ -93,6 +147,7 @@ finetune.py            fine-tune toàn bộ encoder trên 5 task GLUE và SQuAD:
 platonic.py            căn chỉnh với mô hình ảnh trên benchmark PRH (WIT): mutual k-NN, truy hồi ít cặp
 frozen_uses.py         encoder đóng băng không fine-tune: embedding zero-shot (STS, câu trùng, gom cụm), probe ít nhãn (GPU)
 hubness.py             hubness của lớp cuối: k-occurrence trên câu và token, raw và centered (GPU)
+plot_ambiguity.py      hình ảnh và text khi context để ngỏ nhiều hơn (CPU, từ runs/image_in1k)
                        → docs/ANISOTROPY.md
 ```
 
@@ -280,6 +335,26 @@ BERT nhiều hub nhất ở mọi cột; mọi mô hình latent ít hơn ở c�
 của BERT so với 3.2% của Energy; trừ trung bình gỡ được phần lớn ở token nhưng không ở câu (4.86 so với 1.73).
 Energy ít hub hơn MSE ở mọi chỉ số, mọi lần rút; Data2vec (lớp cuối đẳng hướng nhất) ít hub nhất, Energy thứ hai.
 Antihub không theo xu hướng ở câu (MSE 6.1% so với BERT 5.6% raw).
+
+## Kết quả phụ: thí nghiệm ảnh, energy score khi context để ngỏ nhiều hơn
+
+I-JEPA ViT-S/16, ImageNet-1K, 100 epoch; squared error, energy score (K = 16, β = 1.5), smooth ℓ1 (loss của code
+I-JEPA gốc). Block target lớn hơn thì ảnh mơ hồ hơn; mỗi cặp objective dùng cùng mask. Top-1 của encoder đóng băng,
+trung bình 3 seed head (`runs/image_in1k/report_image.md`, hình `src/plot_ambiguity.py`; appendix `app:image-exp`).
+
+| Block (% ảnh) | Objective | Linear | 1% nhãn | k-NN |
+|---|---|---|---|---|
+| 15–20 (mặc định I-JEPA) | smooth ℓ1 | 43.3 | 19.0 | 31.9 |
+| | squared error | 45.4 | 21.5 | 34.5 |
+| | energy score | 44.8 | 20.3 | 33.4 |
+| 25–30 | squared error | 46.4 | 20.4 | 33.7 |
+| | energy score | **49.7** | **23.8** | **39.1** |
+| 35–40 | squared error | 33.5 | 11.8 | 17.3 |
+| | energy score | 43.2 | 17.9 | 27.3 |
+
+Energy trừ squared error (linear): −0.6 → +3.3 → +9.8 khi block lớn dần; k-NN −1.1 → +5.5 → +10.0. So với giả thuyết
+ghi trước: H1 hụt sát nút (−0.6, ngoài biên ±0.5); H2 bị bác bỏ (thước đo không cần oracle cho thấy ảnh để ngỏ ngang
+text); H3 đúng rất mạnh. Ở text, lợi thế SQuAD của Energy tăng từ +1.3 (che 25%) lên +7.9 (che 40%).
 
 ## Kết quả phụ: căn chỉnh với mô hình ảnh (10M)
 

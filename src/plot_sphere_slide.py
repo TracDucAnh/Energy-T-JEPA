@@ -117,7 +117,7 @@ def main():
         W, S, title_h, pad = ps.COL_W, min(1.66, ps.COL_W / 2), 0.1, 0.04
         H, y0, xs, s = pad + S + title_h, pad, [0.0, ps.COL_W - S], 1.0
         f_title, f_label = 8.5, 6.5
-        titles = {"mse_topk": "(a) T-JEPA MSE top-$k$", "energy_topk_K16b15": "(b) Energy T-JEPA top-$k$"}
+        titles = {"mse_topk": "(c) T-JEPA MSE top-$k$", "energy_topk_K16b15": "(d) Energy T-JEPA top-$k$"}
         title_y = lambda: (y0 + S + title_h - 0.03) / H
     else:
         drawn = arms
