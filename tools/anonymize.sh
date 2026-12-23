@@ -107,7 +107,11 @@ if [ "${1:-}" != "--check" ]; then
     if [ -f "$src" ]; then cp "$src" "$dst"; else echo "missing figure: $src (kept the old copy)"; fi
   done
   strip_png "$OUT"/assets/*.png
-  echo "synced src/ configs/ scripts/ requirements.txt modal_runs/app.py assets/ → $OUT/"
+  # project page (static site for GitHub Pages): verbatim copy, PNG metadata stripped
+  rsync -a --delete --exclude '.DS_Store' project_page/ "$OUT/project_page/"
+  mkdir -p "$OUT/.github/workflows"; cp tools/pages.yml "$OUT/.github/workflows/pages.yml"
+  strip_png "$OUT"/project_page/static/*.png
+  echo "synced src/ configs/ scripts/ requirements.txt modal_runs/app.py assets/ project_page/ → $OUT/"
 fi
 
 scan

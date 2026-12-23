@@ -22,3 +22,8 @@ paper/
 # Times New Roman for the figures (proprietary, copied per machine)
 fonts/
 slide/
+
+.agents
+.claude
+# project page assets are shipped (static site for GitHub Pages)
+!project_page/**/*.png
