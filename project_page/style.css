@@ -32,6 +32,7 @@ code{font-family:var(--mono);font-size:.88em;background:var(--bg2);padding:.1em 
 .nav{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
 .nav-in{display:flex;align-items:center;gap:20px;height:56px}
 .brand{font-weight:700;color:var(--ink);display:flex;align-items:center;gap:8px;letter-spacing:-.01em}
+.brand{white-space:nowrap;flex-shrink:0}
 .brand .dot{width:14px;height:14px;border-radius:50%;background:var(--energy);box-shadow:0 0 0 4px color-mix(in srgb,var(--energy) 25%,transparent)}
 .nav nav{display:flex;gap:18px;margin-left:auto;font-size:.92rem;overflow-x:auto;white-space:nowrap}
 .nav nav a{color:var(--muted)}.nav nav a:hover{color:var(--ink);text-decoration:none}
