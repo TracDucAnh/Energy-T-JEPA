@@ -27,3 +27,5 @@ slide/
 .claude
 # project page assets are shipped (static site for GitHub Pages)
 !project_page/**/*.png
+# README figures are shipped
+!assets/**
