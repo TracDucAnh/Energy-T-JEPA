@@ -4,9 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Energy T-JEPA — Project Page</title>
-<meta name="description" content="Energy T-JEPA: a text JEPA that predicts the distribution of what is missing instead of its centroid. Anonymous project page.">
-<meta name="author" content="Anonymous">
-<meta name="robots" content="noindex, nofollow">
+<meta name="description" content="Energy T-JEPA: a text JEPA that predicts the distribution of what is missing instead of its centroid. Project page.">
+<meta name="author" content="Anh Trac Duc Dinh, Khang Hoang Nhat Vo">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%231e3fae'/%3E%3Ccircle cx='16' cy='16' r='5' fill='white'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -17,14 +16,17 @@
   <div class="wrap nav-in">
     <a class="brand" href="#top"><span class="dot"></span>Energy T-JEPA</a>
     <nav>
-      <a href="#idea">Idea</a>
       <a href="#demo">Demo</a>
       <a href="#anisotropy">Anisotropy</a>
-      <a href="#method">Method</a>
-      <a href="#levels">Two levels</a>
-      <a href="#results">Results</a>
+      <a href="#results">vs BERT</a>
+      <a href="#scale">100M</a>
+      <a href="#coverage">Coverage</a>
+      <a href="#predictions">Predictions</a>
       <a href="#images">Images</a>
+      <a href="#tables">All numbers</a>
+      <a href="#idea">Why</a>
       <a href="#evidence">Evidence</a>
+      <a href="#method">Method</a>
       <a href="#limits">Limits</a>
       <a href="#reproduce">Reproduce</a>
     </nav>
@@ -36,49 +38,17 @@
 <!-- ───────────────────────── HERO ───────────────────────── -->
 <section class="hero">
   <div class="wrap">
-    <p class="kicker">Anonymous submission · project page</p>
+    <p class="kicker">Project page</p>
     <h1>Energy T-JEPA</h1>
     <p class="subtitle">Making Joint-Embedding Predictive Architectures work for text,<br>and what they gain over masked language modeling</p>
-    <p class="authors">Anonymous authors <span class="muted">· affiliations withheld for double-blind review</span></p>
+    <p class="authors">Anh Trac Duc Dinh · Khang Hoang Nhat Vo</p>
     <div class="btns">
       <a class="btn primary" href="#paper" data-link="paper">Paper</a>
-      <a class="btn" href="https://anonymous.4open.science/r/energy-tjepa" data-link="code">Code</a>
+      <a class="btn" href="https://github.com/TracDucAnh/Energy-T-JEPA" data-link="code">Code</a>
       <a class="btn" href="#theory">Lean proofs</a>
       <a class="btn" href="#results">Results</a>
     </div>
-    <figure class="hero-fig">
-      <img src="static/banner.png" alt="Energy T-JEPA: predict the distribution of what is missing, not its centroid" loading="eager">
-    </figure>
-  </div>
-</section>
-
-<!-- ───────────────────────── TL;DR ───────────────────────── -->
-<section id="idea" class="sec">
-  <div class="wrap">
-    <h2>The idea in one minute</h2>
-    <p class="lead">A masked word admits several completions that differ in meaning. A squared-error JEPA is pulled toward
-    their <em>centroid</em>, which matches none of them. We show the problem acts at <strong>two levels</strong>, and fix each.</p>
-    <div class="cards three">
-      <article class="card">
-        <span class="chip c-enc">Encoder level</span>
-        <h3>Average the teacher's top layers</h3>
-        <p>Targets built from the mean of the EMA teacher's top-8 layer-normed layers keep distinct completions apart.
-        Last-layer targets let the encoder merge them, and I-JEPA-style training collapses outright.</p>
-      </article>
-      <article class="card">
-        <span class="chip c-pred">Predictor level</span>
-        <h3>Score a distribution, not a point</h3>
-        <p>A latent noise vector ε lets the predictor emit <em>K samples</em>. The strictly proper <strong>energy score</strong>
-        attracts them to the target and repels them from each other, so they spread over the plausible completions.</p>
-      </article>
-      <article class="card">
-        <span class="chip c-res">Result</span>
-        <h3>Latent-only text JEPA that beats MLM</h3>
-        <p>With BERT's data, backbone and steps, and no token reconstruction, frozen features beat BERT
-        (GLUE 67.0 vs 62.8). Fine-tuned, it matches BERT. The last layer avoids BERT's narrow cone. The same objective also helps I-JEPA on images (small-scale, promising).</p>
-      </article>
-    </div>
-
+    <p class="hook">A text JEPA with <strong>no token reconstruction</strong> that beats BERT on frozen features.</p>
     <div class="stats" id="stats">
       <div class="stat"><b data-count="67.0" data-dec="1">0</b><span>GLUE avg, frozen linear probe<br><i>BERT 62.8</i></span></div>
       <div class="stat"><b data-count="59.6" data-dec="1">0</b><span>Zero-shot STS-B, last layer<br><i>BERT 30.4</i></span></div>
@@ -86,6 +56,7 @@
       <div class="stat"><b data-count="9.8" data-dec="1" data-prefix="+">0</b><span>ImageNet top-1 gain over MSE, large blocks<br><i>vs −0.6 at default</i></span></div>
     </div>
   </div>
+  <div class="wrap"><a class="bridge" href="#demo"><span>Where does the gain come from? Start with the problem itself: a masked word has more than one right answer.</span><i aria-hidden="true">↓</i></a></div>
 </section>
 
 <!-- ───────────────────────── DEMO ───────────────────────── -->
@@ -132,10 +103,11 @@
         <p class="note" id="demoNote">Squared error has a unique minimizer, the mean of the completions.
         The output ends up between them, equally far from all, and matches none.</p>
         <p class="note small">Illustration only: each step draws one completion as the target. K free particles stand in for K draws of ε.
-        Real measurements are in the <a href="#evidence">evidence</a> section.</p>
+        Real measurements are in the <a href="#coverage">results</a> below.</p>
       </div>
     </div>
   </div>
+  <div class="wrap"><a class="bridge" href="#anisotropy"><span>That was the predictor on one sentence. What does training do to the whole representation space?</span><i aria-hidden="true">↓</i></a></div>
 </section>
 
 <!-- ───────────────────────── ANISOTROPY ───────────────────────── -->
@@ -167,50 +139,109 @@
     </div>
     <p class="note small">Not shown: an advantage of energy over squared error here (MSE top-k shows no drop either), that every BERT run forms the cone, or that low anisotropy suffices (Data2vec is nearly isotropic, 0.03, yet scores 50.4). Each model is one 10M run; BERT's last-layer STS-B is 65.4, 61.2, 30.4 after 10, 20, 30 epochs, so the cone forms late.</p>
   </div>
+  <div class="wrap"><a class="bridge" href="#results"><span>A better-spread space should be a more useful one. Is it? Put it head to head with BERT.</span><i aria-hidden="true">↓</i></a></div>
 </section>
 
-<!-- ───────────────────────── METHOD ───────────────────────── -->
-<section id="method" class="sec alt">
+<!-- ───────────────────────── RESULTS ───────────────────────── -->
+<section id="results" class="sec alt">
   <div class="wrap">
-    <h2>Method</h2>
-    <p class="lead">Three parts on a shared BERT-base backbone. Energy T-JEPA changes exactly two things relative to a standard T-JEPA: the
-    <strong>loss</strong> and a <strong>latent noise input</strong>.</p>
+    <h2>Head to head with BERT</h2>
+    <p class="lead">Same BERT-base, same 10M C4 sentences, 30 epochs, frozen encoders, linear probes. Energy T-JEPA (K = 16, β = 1.5) against BERT.</p>
 
-    <ol class="flow" id="flow">
-      <li><span class="n">1</span><h4>Context encoder</h4><p>BERT-base reads the sentence with target spans replaced by <code>[MASK]</code>.</p></li>
-      <li><span class="n">2</span><h4>Noisy predictor</h4><p>A narrow 4-layer transformer (width 384) adds ε ~ N(0, I) and predicts the target at masked positions. K draws give K samples.</p></li>
-      <li><span class="n">3</span><h4>EMA target</h4><p>The teacher (τ 0.996→1, stop-gradient) reads the full sentence. Target = mean of its top-8 layer-normed layers.</p></li>
-      <li><span class="n">4</span><h4>Energy score</h4><p>Attract samples to the target, repel them from each other. At β = 2 it reduces to squared error of the sample mean.</p></li>
-    </ol>
+    <div class="mults">
+      <div class="mult"><b>2.0×</b><span>zero-shot sentence similarity (STS-B, last layer)</span><small>59.6 vs BERT 30.4</small></div>
+      <div class="mult"><b>4.0×</b><span>duplicate-question retrieval, no training (AP)</span><small>34.1 vs BERT 8.6</small></div>
+      <div class="mult"><b>6.5×</b><span>fewer hub tokens among nearest neighbours</span><small>3.2% vs BERT 20.9%</small></div>
+      <div class="mult"><b>+4.2</b><span>GLUE average, frozen linear probe</span><small>67.0 vs BERT 62.8</small></div>
+    </div>
+    <div class="vsbars" id="vsbars"></div>
+    <p class="note">Paired tests: 7–8 of 13 metrics significantly better, none worse. The lead on training-free embeddings survives subtracting the mean embedding (STS +4.8, duplicates +31.5).</p>
+    <p class="note small">Frozen encoders, one 10M pretraining run each. Fully fine-tuned, Energy T-JEPA ties BERT (71.8 vs 71.8). <a href="#limits">Full scorecard, including ties and losses.</a></p>
+  </div>
+  <div class="wrap"><a class="bridge" href="#scale"><span>One question remains: is the 10M lead an artifact of seeing each sentence 30 times? Give every model ten times more data.</span><i aria-hidden="true">↓</i></a></div>
+</section>
 
-    <figure class="fig">
-      <img src="static/architecture.png" alt="Energy T-JEPA architecture" loading="lazy">
-      <figcaption>The energy score attracts the samples to the target z* and repels them from each other, whereas squared error returns the centroid of the plausible completions (bottom right). T-JEPA MSE top-k draws no noise and predicts one point.</figcaption>
-    </figure>
+<!-- ───────────────────────── SCALE BEYOND ───────────────────────── -->
+<section id="scale" class="sec">
+  <div class="wrap">
+    <p class="kicker left">Ten times more data · same compute</p>
+    <h2>100M fresh sentences: Energy T-JEPA keeps its lead</h2>
+    <p class="lead">The same three models, now on 100M C4 sentences for 3 epochs instead of 10M for 30: the same 293k steps, learning-rate and EMA schedules, and almost the same tokens seen (7.87B vs 7.85B).
+    Epochs 1, 2 and 3 end where epochs 10, 20 and 30 of the 10M run end, so the only change is that each sentence is seen 3 times instead of 30.
+    The reporting rules, including the divergence rule, were fixed before the run.</p>
 
-    <div class="eq">
-      <div class="eq-l">Energy score, K samples ŷ<sub>k</sub> against target z*</div>
-      <div class="eq-m">ES = <span class="frac"><span>1</span><span>K</span></span> Σ<sub>k</sub> ‖ŷ<sub>k</sub> − z*‖<sup>β</sup> − <span class="frac"><span>1</span><span>2K(K−1)</span></span> Σ<sub>j≠k</sub> ‖ŷ<sub>j</sub> − ŷ<sub>k</sub>‖<sup>β</sup>, &nbsp; β ∈ (0, 2)</div>
+    <div class="mults">
+      <div class="mult"><b>+1.7</b><span>GLUE average at 100M, frozen linear probe</span><small>66.7 vs BERT 65.1</small></div>
+      <div class="mult"><b>+6.5</b><span>SQuAD F1 at 100M, frozen</span><small>19.0 vs BERT 12.5 (+5.4 at 10M)</small></div>
+      <div class="mult"><b>0.95</b><span>BERT's sentence cosine at epoch 1.68, on fresh data</span><small>its drop is the cone forming, not repetition</small></div>
+      <div class="mult"><b>16.4 → 3.8</b><span>SQuAD F1 of T-JEPA MSE top-k, 10M → 100M</span><small>below the untrained encoder (6.7)</small></div>
+    </div>
+
+    <figure class="fig"><img src="static/fig_scale_beyond.png" alt="GLUE, SQuAD, sentence cosine and centroid gap over training at 10M and 100M" loading="lazy">
+    <figcaption>Solid: 100M sentences × 3 epochs; dashed: 10M × 30 epochs, at matched steps. (a) GLUE average. (b) SQuAD F1. (c) Mean cosine of sentence embeddings, with the 0.95 divergence rule; BERT crosses it at step 164k. (d) Predictor centroid gap: above zero, the prediction sits closer to the average of the completions than to any one of them.</figcaption></figure>
+
+    <h3 class="sub">From 1M to 100M</h3>
+    <div class="table-wrap"><table class="data" id="tScale"></table></div>
+    <p class="note small">Frozen encoders, linear head of seed 0. 1M → 10M grows data and compute together; 10M → 100M grows only the data. † BERT crossed the divergence rule at step 164k (epoch 1.68) and is reported at epoch 1, its last checkpoint before the onset. Highlighted: best at each size.</p>
+
+    <h3 class="sub">Every epoch of the 100M run</h3>
+    <div class="table-wrap"><table class="data" id="tScaleEp"></table></div>
+    <p class="note small">Selected columns; the paper's appendix gives every GLUE task. † After BERT's onset of divergence: shown for completeness, used in no comparison. The 10M column is the GLUE average of the 10M run at the same step, on repeated data.</p>
+
+    <div class="cards three">
+      <article class="card">
+        <span class="chip c-res">What held</span>
+        <h3>Energy T-JEPA improves on fresh data</h3>
+        <p>GLUE 65.4 → 66.4 → 66.7 and SQuAD F1 14.6 → 17.9 → 19.0 over the three epochs; its sentence cosine stays near 0.55 and its last-layer effective rank near 280.
+        Paired tests (Holm): 4 metrics better than BERT, none worse; 6 better than T-JEPA MSE top-k, none worse (SQuAD F1 +15.2).</p>
+      </article>
+      <article class="card">
+        <span class="chip c-enc">What did not</span>
+        <h3>Top-k makes collapse costly, not impossible</h3>
+        <p>T-JEPA MSE top-k falls behind BERT (GLUE 63.5, STS-B −11.6). Its last-layer token effective rank peaks at 236 and then halves to 113, and its predictor sits on the centroid (gap +0.020, covers 1 completion).
+        The energy score weakens the incentive to merge: Energy T-JEPA's gap stays below zero (−0.005) and it covers 3.3.</p>
+      </article>
+      <article class="card warn">
+        <h3>How to read it</h3>
+        <p>One pretraining run per model; at 1M the seed sd of the GLUE lead is about 1.1, so +1.7 is about 1.5 sd. 7.9B tokens is far below BERT's original pretraining.
+        Why fresh data hurts squared error is a hypothesis we do not test: more varied contexts admit more valid completions, which strengthens the pull to their average.</p>
+      </article>
     </div>
   </div>
+  <div class="wrap"><a class="bridge" href="#coverage"><span>The encoder is stronger, at 10M and at 100M. Now back to the predictor: how many of the plausible answers does it actually find?</span><i aria-hidden="true">↓</i></a></div>
 </section>
 
-<!-- ───────────────────────── TWO LEVELS ───────────────────────── -->
-<section id="levels" class="sec">
+<!-- ───────────────────────── COVERAGE ───────────────────────── -->
+<section id="coverage" class="sec">
   <div class="wrap">
-    <h2>Two levels of centroid degeneracy, two remedies</h2>
-    <p class="lead">The 10M ablation separates the <strong>target</strong> (what the encoder is asked to keep apart) from the <strong>objective</strong> (what the predictor is asked to output). Click a cell.</p>
-    <div class="matrix" id="matrix"></div>
-    <div class="verdict" id="verdict"></div>
-    <p class="note small">GLUE = frozen linear-probe average, SQuAD = F1, ×100. Gap = centroid gap on ambiguous probes (&gt; 0: the output sits nearer the centroid than any completion). Spread = distance between plausible completions in target space (low: merged). § collapsed.</p>
+    <h2>3.7× more of the plausible answers covered</h2>
+    <p class="lead">Each masked word has eight plausible completions. A completion is covered when at least one of the model's outputs lands nearest to it.</p>
+    <div class="covgrid">
+      <div class="cov mse"><h4>Squared error</h4><div class="dots" data-frac="0.18"></div><b>18%</b><span>of completions covered</span></div>
+      <div class="cov en"><h4>Energy score</h4><div class="dots" data-frac="0.66"></div><b>66%</b><span>of completions covered</span></div>
+    </div>
+    <p class="note small">Recall on ambiguous probes at 10M, K = 16; the eight dots are filled in proportion to the average recall. The predictor's spread also matches its error (spread / skill ≈ 1).</p>
   </div>
+  <div class="wrap"><a class="bridge" href="#predictions"><span>Percentages are abstract. Here are the words the models really predict.</span><i aria-hidden="true">↓</i></a></div>
+</section>
+
+<!-- ───────────────────────── PREDICTIONS ───────────────────────── -->
+<section id="predictions" class="sec alt">
+  <div class="wrap">
+    <h2>One blurry guess, or several real answers?</h2>
+    <p class="lead">Real outputs of the 10M models at a masked word. Squared error returns the neighbours of <strong>one in-between point</strong>; the energy samples <strong>spread over several completions</strong>. Pick a sentence.</p>
+    <div class="seg" id="qSel"></div>
+    <div id="qOut" class="qual"></div>
+    <p class="note small">Shares reflect the geometry of a small encoder's target space, not calibrated word probabilities.</p>
+  </div>
+  <div class="wrap"><a class="bridge" href="#spheres"><span>Now zoom out from single sentences to thousands of predictions at once.</span><i aria-hidden="true">↓</i></a></div>
 </section>
 
 <!-- ───────────────────────── SPHERES ───────────────────────── -->
-<section class="sec alt">
+<section id="spheres" class="sec">
   <div class="wrap two">
     <div>
-      <h2>Three spheres in motion</h2>
+      <h2>Collapsed, centroid, or spread out: see it</h2>
       <p>The same three density spheres orbit on the figure-eight solution of the three-body problem. Left to right: Naive T-JEPA
       (one collapsed point), T-JEPA MSE top-k (density pulled toward the centre) and Energy T-JEPA (spread over several lobes).</p>
       <ul class="clean">
@@ -229,63 +260,14 @@
       <figcaption>Energy T-JEPA keeps four lobes at least 53° apart (nouns, verbs, function words, pronouns/determiners). MSE top-k pulls toward the pole. Nearest-group-centroid accuracy of targets: <b>88.2%</b> vs 68.0% (1M, 10 epochs; the encoder-level gap closes with full training, the predictor-level difference persists at 10M).</figcaption>
     </figure>
   </div>
-</section>
-
-<!-- ───────────────────────── RESULTS ───────────────────────── -->
-<section id="results" class="sec">
-  <div class="wrap">
-    <h2>Results</h2>
-    <p class="lead">Same BERT-base, same 10M C4 sentences, 30 epochs, frozen encoders, linear probes. Energy T-JEPA (K = 16, β = 1.5) against BERT.</p>
-
-    <h3 class="sub">Against masked language modeling</h3>
-    <div class="vsbars" id="vsbars"></div>
-    <p class="note">Paired tests: 7–8 of 13 metrics significantly better, none worse. The lead on training-free embeddings survives subtracting the mean embedding (STS +4.8, duplicates +31.5).</p>
-
-    <h3 class="sub">Main table <span class="muted">(10M sentences × 30 epochs, ×100)</span></h3>
-    <div class="tools">
-      <label class="check"><input type="checkbox" id="onlyKey" checked> Hide collapsed / diverged baselines</label>
-      <span class="muted small">Click a column to sort · <b>bold</b> best · <u>underline</u> second</span>
-    </div>
-    <div class="table-wrap"><table id="main" class="data"></table></div>
-    <p class="note small">† diverged under the shared optimizer, reported at the last checkpoint before onset. § collapsed early, reported at epoch 10. MNLI shows matched accuracy. GLUE average follows the leaderboard.</p>
-
-    <h3 class="sub">Per-task profile <span class="muted">(frozen linear probe, 10M)</span></h3>
-    <div class="chips" id="radarChips"></div>
-    <div class="pair">
-      <figure class="pcard">
-        <div id="radar" class="radar"></div>
-        <figcaption><b>Profile per task.</b> Toggle models above. The radial axis starts at 20 so that differences stay visible. T-JEPA models match BERT on POS and NER and extend it on the sentence-level tasks (STS-B, MNLI, QNLI, CoLA).</figcaption>
-      </figure>
-      <figure class="pcard">
-        <div class="pimg"><img src="static/fig_main_delta.png" alt="Difference from BERT on every test metric with paired confidence intervals" loading="lazy"></div>
-        <figcaption><b>Difference from BERT</b> on every test metric, paired 95% confidence intervals (exact McNemar for per-example accuracy, bootstrap otherwise). Filled markers: significant after Holm correction.</figcaption>
-      </figure>
-    </div>
-
-    <div class="two-col">
-      <div>
-        <h3 class="sub">Energy score vs squared error</h3>
-        <div class="vsbars" id="vsmse"></div>
-        <p class="note">Predictor spread matches its error (spread–skill ≈ 1) and covers 0.66 of plausible completions against 0.18 for MSE. Downstream: POS +0.9, SQuAD F1 +1.3, worse on no metric.</p>
-      </div>
-      <div>
-        <h3 class="sub">The gain grows as context leaves more open</h3>
-        <div class="chart" id="chAmb"></div>
-        <p class="note">ImageNet-1K linear top-1, energy score minus squared error: <b>−0.6 → +3.3 → +9.8</b> as masked blocks grow (I-JEPA ViT-S/16, 100 epochs). On text, masking 40% instead of 25% widens the SQuAD F1 lead from +1.3 to +7.9.</p>
-      </div>
-    </div>
-
-    <h3 class="sub">Frozen vs fine-tuned <span class="muted">(avg of CoLA, SST-2, MRPC, STS-B, RTE)</span></h3>
-    <div class="chart" id="chFT"></div>
-    <p class="note">Fully fine-tuned, representation prediction alone <b>matches</b> BERT (71.8 vs 71.8; SQuAD F1 80.3 vs 80.4). With frozen features it <b>leads</b> by about 5 points, the same split I-JEPA reports against pixel reconstruction.</p>
-  </div>
+  <div class="wrap"><a class="bridge" href="#images"><span>All of this was text. Does the same change of objective help on images?</span><i aria-hidden="true">↓</i></a></div>
 </section>
 
 <!-- ───────────────────────── IMAGES ───────────────────────── -->
-<section id="images" class="sec">
+<section id="images" class="sec alt">
   <div class="wrap">
     <p class="kicker left">Beyond text · small-scale study</p>
-    <h2>One framework, more than one modality</h2>
+    <h2>It helps images too: up to +9.8 ImageNet top-1</h2>
     <p class="lead">Energy T-JEPA is not a text trick. Replacing squared error with the energy score, and giving the predictor a latent ε, is a change to the <em>objective</em>,
     so it applies to any JEPA. We tried it on images with I-JEPA. <strong>This is a small-scale experiment (ViT-S/16, 100 epochs), and the results are promising rather than conclusive.</strong></p>
 
@@ -327,6 +309,96 @@
       <article class="card"><h3>How to read it</h3><p>Evidence that the idea transfers, not a vision benchmark result: one pretraining run per objective, a small ViT, 100 epochs. Scaling it up is open.</p></article>
     </div>
   </div>
+  <div class="wrap"><a class="bridge" href="#tables"><span>Those are the highlights. Here is every task and every number behind them.</span><i aria-hidden="true">↓</i></a></div>
+</section>
+
+<!-- ───────────────────────── FULL NUMBERS ───────────────────────── -->
+<section id="tables" class="sec">
+  <div class="wrap">
+    <h2>Every task, every number</h2>
+    <p class="lead">Same BERT-base, same 10M C4 sentences, 30 epochs, frozen encoders, linear probes.</p>
+
+    <h3 class="sub">Per-task profile <span class="muted">(frozen linear probe, 10M)</span></h3>
+    <div class="chips" id="radarChips"></div>
+    <div class="pair">
+      <figure class="pcard">
+        <div id="radar" class="radar"></div>
+        <figcaption><b>Profile per task.</b> Toggle models above. The radial axis starts at 20 so that differences stay visible. T-JEPA models match BERT on POS and NER and extend it on the sentence-level tasks (STS-B, MNLI, QNLI, CoLA).</figcaption>
+      </figure>
+      <figure class="pcard">
+        <div class="pimg"><img src="static/fig_main_delta.png" alt="Difference from BERT on every test metric with paired confidence intervals" loading="lazy"></div>
+        <figcaption><b>Difference from BERT</b> on every test metric, paired 95% confidence intervals (exact McNemar for per-example accuracy, bootstrap otherwise). Filled markers: significant after Holm correction.</figcaption>
+      </figure>
+    </div>
+
+    <h3 class="sub">Main table <span class="muted">(10M sentences × 30 epochs, ×100)</span></h3>
+    <div class="tools">
+      <label class="check"><input type="checkbox" id="onlyKey"> Hide collapsed / diverged baselines</label>
+      <span class="muted small">Click a column to sort · <b>bold</b> best · <u>underline</u> second</span>
+    </div>
+    <div class="table-wrap"><table id="main" class="data"></table></div>
+    <p class="note small">† diverged under the shared optimizer, reported at the last checkpoint before onset. § collapsed early, reported at epoch 10. MNLI shows matched accuracy. GLUE average follows the leaderboard.</p>
+
+    <div class="two-col">
+      <div>
+        <h3 class="sub">Energy score vs squared error</h3>
+        <div class="vsbars" id="vsmse"></div>
+        <p class="note">Predictor spread matches its error (spread–skill ≈ 1) and covers 0.66 of plausible completions against 0.18 for MSE. Downstream: POS +0.9, SQuAD F1 +1.3, worse on no metric.</p>
+      </div>
+      <div>
+        <h3 class="sub">The gain grows as context leaves more open</h3>
+        <div class="chart" id="chAmb"></div>
+        <p class="note">ImageNet-1K linear top-1, energy score minus squared error: <b>−0.6 → +3.3 → +9.8</b> as masked blocks grow (I-JEPA ViT-S/16, 100 epochs). On text, masking 40% instead of 25% widens the SQuAD F1 lead from +1.3 to +7.9.</p>
+      </div>
+    </div>
+
+    <h3 class="sub">Frozen vs fine-tuned <span class="muted">(avg of CoLA, SST-2, MRPC, STS-B, RTE)</span></h3>
+    <div class="chart" id="chFT"></div>
+    <p class="note">Fully fine-tuned, representation prediction alone <b>matches</b> BERT (71.8 vs 71.8; SQuAD F1 80.3 vs 80.4). With frozen features it <b>leads</b> by about 5 points, the same split I-JEPA reports against pixel reconstruction.</p>
+  </div>
+  <div class="wrap"><a class="bridge" href="#idea"><span>You have seen what it does. Now, why does it work?</span><i aria-hidden="true">↓</i></a></div>
+</section>
+
+<!-- ───────────────────────── TL;DR ───────────────────────── -->
+<section id="idea" class="sec alt">
+  <div class="wrap">
+    <h2>Why does it work? The idea in one minute</h2>
+    <p class="lead">A masked word admits several completions that differ in meaning. A squared-error JEPA is pulled toward
+    their <em>centroid</em>, which matches none of them. We show the problem acts at <strong>two levels</strong>, and fix each.</p>
+    <div class="cards three">
+      <article class="card">
+        <span class="chip c-enc">Encoder level</span>
+        <h3>Average the teacher's top layers</h3>
+        <p>Targets built from the mean of the EMA teacher's top-8 layer-normed layers keep distinct completions apart.
+        Last-layer targets let the encoder merge them, and I-JEPA-style training collapses outright.</p>
+      </article>
+      <article class="card">
+        <span class="chip c-pred">Predictor level</span>
+        <h3>Score a distribution, not a point</h3>
+        <p>A latent noise vector ε lets the predictor emit <em>K samples</em>. The strictly proper <strong>energy score</strong>
+        attracts them to the target and repels them from each other, so they spread over the plausible completions.</p>
+      </article>
+      <article class="card">
+        <span class="chip c-res">Result</span>
+        <h3>Latent-only text JEPA that beats MLM</h3>
+        <p>With BERT's data, backbone and steps, and no token reconstruction, frozen features beat BERT
+        (GLUE 67.0 vs 62.8), and keep the lead with ten times more data at the same compute. Fine-tuned, it matches BERT. The last layer avoids BERT's narrow cone. The same objective also helps I-JEPA on images (small-scale, promising).</p>
+      </article>
+    </div>
+  </div>
+  <div class="wrap"><a class="bridge" href="#levels"><span>The idea has two parts. Are both really needed? The ablation answers.</span><i aria-hidden="true">↓</i></a></div>
+</section>
+
+<!-- ───────────────────────── TWO LEVELS ───────────────────────── -->
+<section id="levels" class="sec">
+  <div class="wrap">
+    <h2>Two levels of centroid degeneracy, two remedies</h2>
+    <p class="lead">The 10M ablation separates the <strong>target</strong> (what the encoder is asked to keep apart) from the <strong>objective</strong> (what the predictor is asked to output). Click a cell.</p>
+    <div class="matrix" id="matrix"></div>
+    <div class="verdict" id="verdict"></div>
+    <p class="note small">GLUE = frozen linear-probe average, SQuAD = F1, ×100. Gap = centroid gap on ambiguous probes (&gt; 0: the output sits nearer the centroid than any completion). Spread = distance between plausible completions in target space (low: merged). § collapsed.</p>
+  </div>
+  <div class="wrap"><a class="bridge" href="#evidence"><span>Both are needed. What else changes when the predictor learns a distribution?</span><i aria-hidden="true">↓</i></a></div>
 </section>
 
 <!-- ───────────────────────── EVIDENCE ───────────────────────── -->
@@ -337,7 +409,6 @@
     <div class="tabs" id="tabs" role="tablist">
       <button class="on" data-t="zs" role="tab">Training-free use</button>
       <button data-t="unc" role="tab">Uncertainty</button>
-      <button data-t="qual" role="tab">Predictions</button>
       <button data-t="plat" role="tab">Vision alignment</button>
       <button data-t="hub" role="tab">Hubness</button>
       <button data-t="abl" role="tab">Ablations</button>
@@ -361,12 +432,6 @@
       <p class="note small">BERT knows better <em>which</em> word is written (lower NLL, higher top-1). A first probe set drawn inside the 10M training data showed half of BERT's ECE for Energy; on held-out probes the difference disappears and it is not claimed.</p>
     </div>
 
-    <div class="pane" id="p-qual">
-      <p>Pick a context. Squared error returns the neighbours of one in-between point; the energy samples spread over several completions of the right kind. Shares reflect a small encoder's target space, not calibrated word probabilities.</p>
-      <div class="seg" id="qSel"></div>
-      <div id="qOut" class="qual"></div>
-    </div>
-
     <div class="pane" id="p-plat">
       <p><span class="dir up">↑</span> Alignment of captions' last-layer features with DINOv2 ViT-B and CLIP ViT-L on WIT image–caption pairs (mutual 10-NN, no map fitted). <b>Energy &gt; MSE &gt; Data2vec in all 32 settings</b>, every paired interval excluding zero.</p>
       <div class="chart" id="chPlat"></div>
@@ -385,9 +450,10 @@
       <figure class="fig narrow"><img src="static/fig_main_centroid.png" alt="Centroid metrics over training" loading="lazy">
       <figcaption>Centroid degeneracy over training at 10M. MSE top-k does not collapse yet drifts to the centroid (gap +0.022); both Energy settings stay below zero and cover four of eight completions with K = 16.</figcaption></figure>
       <div class="chart" id="chGLUE"></div>
-      <p class="note small">GLUE average over epochs at 10M. BERT peaks at epoch 20 and drops at epoch 30, so part of the final gap reflects repeated data. See Limits.</p>
+      <p class="note small">GLUE average over epochs at 10M. BERT peaks at epoch 20 and drops at epoch 30. The drop is not caused by repeated data: with 100M fresh sentences, BERT's sentence embeddings close into a cone at epoch 1.68 (<a href="#scale">100M</a>).</p>
     </div>
   </div>
+  <div class="wrap"><a class="bridge" href="#theory"><span>These are measurements. The core argument can also be proved.</span><i aria-hidden="true">↓</i></a></div>
 </section>
 
 <!-- ───────────────────────── THEORY ───────────────────────── -->
@@ -411,11 +477,44 @@
   </div>
   <div class="wrap" style="margin-top:22px"><details class="codebox" id="leanMap"><summary>Map from paper statements to Lean theorems</summary><div class="table-wrap" style="margin:6px 0 10px"><table class="data leant" id="tLean"></table></div></details>
   </div>
+  <div class="wrap"><a class="bridge" href="#method"><span>With the why in place, here is exactly how to build it.</span><i aria-hidden="true">↓</i></a></div>
 </section>
 
 <!-- LEANMAP -->
+
+<!-- ───────────────────────── METHOD ───────────────────────── -->
+<section id="method" class="sec alt">
+  <div class="wrap">
+    <h2>Method</h2>
+    <p class="lead">Three parts on a shared BERT-base backbone. Energy T-JEPA changes exactly two things relative to a standard T-JEPA: the
+    <strong>loss</strong> and a <strong>latent noise input</strong>.</p>
+
+    <ol class="flow" id="flow">
+      <li><span class="n">1</span><h4>Context encoder</h4><p>BERT-base reads the sentence with target spans replaced by <code>[MASK]</code>.</p></li>
+      <li><span class="n">2</span><h4>Noisy predictor</h4><p>A narrow 4-layer transformer (width 384) adds ε ~ N(0, I) and predicts the target at masked positions. K draws give K samples.</p></li>
+      <li><span class="n">3</span><h4>EMA target</h4><p>The teacher (τ 0.996→1, stop-gradient) reads the full sentence. Target = mean of its top-8 layer-normed layers.</p></li>
+      <li><span class="n">4</span><h4>Energy score</h4><p>Attract samples to the target, repel them from each other. At β = 2 it reduces to squared error of the sample mean.</p></li>
+    </ol>
+
+    <figure class="hero-fig">
+      <img src="static/banner.png" alt="Energy T-JEPA: predict the distribution of what is missing, not its centroid" loading="lazy">
+    </figure>
+
+    <figure class="fig">
+      <img src="static/architecture.png" alt="Energy T-JEPA architecture" loading="lazy">
+      <figcaption>The energy score attracts the samples to the target z* and repels them from each other, whereas squared error returns the centroid of the plausible completions (bottom right). T-JEPA MSE top-k draws no noise and predicts one point.</figcaption>
+    </figure>
+
+    <div class="eq">
+      <div class="eq-l">Energy score, K samples ŷ<sub>k</sub> against target z*</div>
+      <div class="eq-m">ES = <span class="frac"><span>1</span><span>K</span></span> Σ<sub>k</sub> ‖ŷ<sub>k</sub> − z*‖<sup>β</sup> − <span class="frac"><span>1</span><span>2K(K−1)</span></span> Σ<sub>j≠k</sub> ‖ŷ<sub>j</sub> − ŷ<sub>k</sub>‖<sup>β</sup>, &nbsp; β ∈ (0, 2)</div>
+    </div>
+  </div>
+  <div class="wrap"><a class="bridge" href="#limits"><span>The method is simple. It does not win everywhere, though.</span><i aria-hidden="true">↓</i></a></div>
+</section>
+
 <!-- ───────────────────────── LIMITS ───────────────────────── -->
-<section id="limits" class="sec alt">
+<section id="limits" class="sec">
   <div class="wrap">
     <h2>Scorecard, and where there is no lead</h2>
     <p class="lead">Every claim of the paper in one grid, wins and non-wins alike.</p>
@@ -425,17 +524,18 @@
 
     <div class="cards three">
       <article class="card warn"><h3>Fine-tuning</h3><p>Once fully fine-tuned, the T-JEPA models match BERT, not beat it: GLUE-5 average 71.8 vs 71.8.</p></article>
-      <article class="card warn"><h3>Energy vs MSE on GLUE</h3><p>The two tie on the frozen GLUE average (67.0 vs 67.1). The energy score's edge is the predictor, long-context ambiguity and geometry.</p></article>
+      <article class="card warn"><h3>Energy vs MSE on GLUE</h3><p>At 10M the two tie on the frozen GLUE average (67.0 vs 67.1), and the energy score's edge is the predictor, long-context ambiguity and geometry. With 100M fresh sentences, squared error falls behind (66.7 vs 63.5).</p></article>
       <article class="card warn"><h3>Compute</h3><p>K = 16 makes pretraining 2.8× slower than T-JEPA MSE top-k (37.6 vs 13.3 GPU-hours; BERT 9.5).</p></article>
-      <article class="card warn"><h3>Repeated data</h3><p>BERT's GLUE falls at the last epoch (65.4 at epoch 20, 62.8 at 30), so the 10M gap is partly a repetition effect.</p></article>
+      <article class="card warn"><h3>Scale</h3><p>BERT-base on at most 7.9B tokens. With ten times more data at the same compute the GLUE lead narrows from +4.2 to +1.7, while SQuAD widens to +6.5. Larger compute and encoders are untested.</p></article>
       <article class="card warn"><h3>Hubness &amp; vision</h3><p>Data2vec has fewer hubs than Energy T-JEPA. Alignment with vision encoders ties BERT.</p></article>
-      <article class="card warn"><h3>Single seed</h3><p>One pretraining run per 10M model. At 1M, three seeds give GLUE sd of 0.6–0.7, well below the lead.</p></article>
+      <article class="card warn"><h3>Single seed</h3><p>One pretraining run per model at 10M and 100M. At 1M, three seeds give a GLUE sd of 0.6–0.7 per model and about 1.1 for the difference from BERT: well below the 10M lead, close to the 100M one.</p></article>
     </div>
   </div>
+  <div class="wrap"><a class="bridge" href="#reproduce"><span>Want to check any of this yourself?</span><i aria-hidden="true">↓</i></a></div>
 </section>
 
 <!-- ───────────────────────── REPRODUCE ───────────────────────── -->
-<section id="reproduce" class="sec">
+<section id="reproduce" class="sec alt">
   <div class="wrap two">
     <div>
       <h2>Reproduce</h2>
@@ -456,24 +556,26 @@ python src/pretrain.py --setting ema \
     </div>
     <div>
       <h2>Cite</h2>
-      <pre class="bib"><code>@misc{anonymous2027energytjepa,
+      <pre class="bib"><code>@misc{dinh2027energytjepa,
   title  = {Energy T-JEPA: Making Joint-Embedding
             Predictive Architectures Work for Text,
             and What They Gain over Masked Language
             Modeling},
-  author = {Anonymous},
-  note   = {Under double-blind review},
+  author = {Anh Trac Duc Dinh and Khang Hoang Nhat Vo},
+  note   = {Under review},
+  url    = {https://github.com/TracDucAnh/Energy-T-JEPA},
   year   = {2027}
 }</code></pre>
       <button class="btn" id="copyBib">Copy BibTeX</button>
     </div>
   </div>
 </section>
+
 </main>
 
 <footer class="foot">
   <div class="wrap">
-    <p>Anonymous project page for double-blind review. No author names, affiliations, accounts or institutional resources are disclosed. All figures are produced from the released code.</p>
+    <p>Energy T-JEPA project page · code at <a href="https://github.com/TracDucAnh/Energy-T-JEPA">github.com/TracDucAnh/Energy-T-JEPA</a>. All figures are produced from the released code.</p>
   </div>
 </footer>
 

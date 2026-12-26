@@ -40,7 +40,8 @@ Các run 30 epoch `ema` và `ema_beta2` trong `modal_runs/results/` dùng đúng
 Bài: *Energy T-JEPA: Making Joint-Embedding Predictive Architectures Work for Text, and What They Gain over Masked
 Language Modeling*.
 
-Điều kiện so sánh: cùng BERT-base, cùng 10M câu, 30 epoch, encoder đóng băng. Mọi chênh lệch dưới đây có ý nghĩa
+Điều kiện so sánh: cùng BERT-base, cùng 10M câu (0,26 tỷ token), 30 epoch (mỗi mô hình thấy 7,85 tỷ token, khoảng 6%
+của BERT-base gốc), encoder đóng băng. Mọi chênh lệch dưới đây có ý nghĩa
 trong kiểm định ghép cặp (khoảng tin cậy loại trừ 0; có Holm khi so nhiều metric).
 
 **So với BERT (masked language modeling):**
@@ -338,23 +339,25 @@ Antihub không theo xu hướng ở câu (MSE 6.1% so với BERT 5.6% raw).
 
 ## Kết quả phụ: thí nghiệm ảnh, energy score khi context để ngỏ nhiều hơn
 
-I-JEPA ViT-S/16, ImageNet-1K, 100 epoch; squared error, energy score (K = 16, β = 1.5), smooth ℓ1 (loss của code
-I-JEPA gốc). Block target lớn hơn thì ảnh mơ hồ hơn; mỗi cặp objective dùng cùng mask. Top-1 của encoder đóng băng,
+I-JEPA ViT-S/16, ImageNet-1K, 100 epoch, ba mô hình chỉ khác objective: **I-JEPA** (smooth ℓ1, loss của code gốc),
+**I-JEPA MSE** (squared error) và **Energy I-JEPA** (energy score, K = 16, β = 1.5). Cả ba dự đoán lớp cuối của target
+encoder như I-JEPA gốc (không dùng target top-k), nên I-JEPA MSE là bản ảnh của T-JEPA MSE top-k về objective, không về
+target. Block target lớn hơn thì ảnh mơ hồ hơn; I-JEPA MSE và Energy I-JEPA dùng cùng mask. Top-1 của encoder đóng băng,
 trung bình 3 seed head (`runs/image_in1k/report_image.md`, hình `src/plot_ambiguity.py`; appendix `app:image-exp`).
 
-| Block (% ảnh) | Objective | Linear | 1% nhãn | k-NN |
+| Block (% ảnh) | Mô hình | Linear | 1% nhãn | k-NN |
 |---|---|---|---|---|
-| 15–20 (mặc định I-JEPA) | smooth ℓ1 | 43.3 | 19.0 | 31.9 |
-| | squared error | 45.4 | 21.5 | 34.5 |
-| | energy score | 44.8 | 20.3 | 33.4 |
-| 25–30 | squared error | 46.4 | 20.4 | 33.7 |
-| | energy score | **49.7** | **23.8** | **39.1** |
-| 35–40 | squared error | 33.5 | 11.8 | 17.3 |
-| | energy score | 43.2 | 17.9 | 27.3 |
+| 15–20 (mặc định I-JEPA) | I-JEPA | 43.3 | 19.0 | 31.9 |
+| | I-JEPA MSE | 45.4 | 21.5 | 34.5 |
+| | Energy I-JEPA | 44.8 | 20.3 | 33.4 |
+| 25–30 | I-JEPA MSE | 46.4 | 20.4 | 33.7 |
+| | Energy I-JEPA | **49.7** | **23.8** | **39.1** |
+| 35–40 | I-JEPA MSE | 33.5 | 11.8 | 17.3 |
+| | Energy I-JEPA | 43.2 | 17.9 | 27.3 |
 
-Energy trừ squared error (linear): −0.6 → +3.3 → +9.8 khi block lớn dần; k-NN −1.1 → +5.5 → +10.0. So với giả thuyết
+Energy I-JEPA trừ I-JEPA MSE (linear): −0.6 → +3.3 → +9.8 khi block lớn dần; k-NN −1.1 → +5.5 → +10.0. So với giả thuyết
 ghi trước: H1 hụt sát nút (−0.6, ngoài biên ±0.5); H2 bị bác bỏ (thước đo không cần oracle cho thấy ảnh để ngỏ ngang
-text); H3 đúng rất mạnh. Ở text, lợi thế SQuAD của Energy tăng từ +1.3 (che 25%) lên +7.9 (che 40%).
+text); H3 đúng rất mạnh. Ở text, lợi thế SQuAD của Energy T-JEPA so với T-JEPA MSE top-k tăng từ +1.3 (che 25%) lên +7.9 (che 40%).
 
 ## Kết quả phụ: căn chỉnh với mô hình ảnh (10M)
 

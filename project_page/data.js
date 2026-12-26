@@ -86,18 +86,26 @@ window.DATA = {
   glue: { epochs:[10,20,30], series:[{n:"BERT",c:"--bert",v:[65.2,65.4,62.8]},{n:"T-JEPA MSE top-k",c:"--mse",v:[65.2,66.6,67.1]}] },
 
   qual: [
-    {ctx:"she drank a cup of [MASK], which is hot and smells good.",
+    {tab:"a cup of …", ctx:"she drank a cup of [MASK], which is hot and smells good.",
      oracle:["coffee","tea","water","milk","wine"],
      mse:[["coffee",0.95],["beer",0.95],["wine",0.95]], mseNote:"centroid cosine 0.96",
      en:[["beer",24],["wine",18],["coffee",15],["cocoa",11],["tea",9]]},
-    {ctx:"we took a [MASK] to the airport this morning.",
+    {tab:"to the airport", ctx:"we took a [MASK] to the airport this morning.",
      oracle:["flight","plane","taxi","cab","bus"],
-     mse:[["ride",0.92],["taxi",0.91],["flight",0.89]], mseNote:"",
+     mse:[["ride",0.92],["taxi",0.91],["flight",0.89]], mseNote:"centroid cosine 0.94",
      en:[["flight",18],["taxi",12],["car",10],["ride",10],["cab",6]]},
-    {ctx:"she opened the [MASK] and let the cat in.",
+    {tab:"let the cat in", ctx:"she opened the [MASK] and let the cat in.",
      oracle:["door","window","gate","fridge","refrigerator"],
-     mse:[["gate",0.92],["window",0.92],["curtains",0.91]], mseNote:"",
-     en:[["window",33],["door",15],["gate",13],["blinds",6],["doorway",4]]}
+     mse:[["gate",0.92],["window",0.92],["curtains",0.91]], mseNote:"centroid cosine 0.92",
+     en:[["window",33],["door",15],["gate",13],["blinds",6],["doorway",4]]},
+    {tab:"closed by snow", ctx:"the [MASK] was closed because of the snow.",
+     oracle:["road","bridge","school","track","gate"],
+     mse:[["stadium",0.93],["bridge",0.92],["field",0.92]], mseNote:"centroid cosine 0.97",
+     en:[["stadium",32],["station",15],["field",11],["bridge",9],["track",6]]},
+    {tab:"in a jazz band", ctx:"he plays the [MASK] in a small jazz band.",
+     oracle:["saxophone","trumpet","guitar","trombone","clarinet"],
+     mse:[["organ",0.90],["horn",0.90],["instrument",0.90]], mseNote:"centroid cosine 0.88",
+     en:[["blues",21],["instrument",20],["horn",16],["instruments",13],["organ",12]]}
   ],
 
   cones: [ // layer 12 of the 10M encoders: median angle to the mean direction (deg), anisotropy, zero-shot STS-B
@@ -140,6 +148,33 @@ window.DATA = {
     ]
   },
 
+  scale: { // frozen probes, head seed 0; 1M→10M grows data+compute, 10M→100M grows data only (same 293k steps)
+    trend:{
+      head:["Model","GLUE 1M","GLUE 10M","GLUE 100M","POS 1M","POS 10M","POS 100M","SQuAD F1 1M","SQuAD F1 10M","SQuAD F1 100M"],
+      rows:[
+        ["BERT",63.6,62.8,"65.1†",93.9,94.6,94.2,11.9,12.3,12.5],
+        ["T-JEPA MSE top-k",63.7,67.1,63.5,94.6,94.9,94.9,12.5,16.4,3.8],
+        ["Energy T-JEPA (K=16, β=1.5)",63.6,67.0,66.7,94.8,95.8,95.0,12.3,17.6,19.0],
+        ["Δ Energy T-JEPA − BERT","0.0","+4.2","+1.7","+1.0","+1.3","+0.8","+0.4","+5.4","+6.5"]
+      ]
+    },
+    epochs:{
+      head:["Model","Epoch","POS","NER","STS-B","QQP","GLUE avg","GLUE avg, 10M at same step","SQuAD F1","SQuAD EM"],
+      rows:[
+        ["Random initialization","0",72.0,26.1,60.7,62.9,55.8,"55.8",6.7,0.8],
+        ["BERT","1",94.2,64.9,67.7,68.3,65.1,"65.2",12.5,6.4],
+        ["BERT","2†","94.8","67.1","62.1","68.4","64.5","65.4","12.9","6.7"],
+        ["BERT","3†","95.0","67.7","56.6","65.8","63.0","62.8","11.9","5.9"],
+        ["T-JEPA MSE top-k","1",95.5,71.4,66.1,69.6,65.3,"65.2",14.7,8.8],
+        ["T-JEPA MSE top-k","2",95.1,68.1,59.6,67.2,63.8,"66.6",7.3,4.7],
+        ["T-JEPA MSE top-k","3",94.9,65.0,59.1,68.2,63.5,"67.1",3.8,2.5],
+        ["Energy T-JEPA","1",95.2,72.1,65.4,68.4,65.4,"65.0",14.6,8.8],
+        ["Energy T-JEPA","2",95.4,68.8,66.4,70.0,66.4,"66.3",17.9,11.4],
+        ["Energy T-JEPA","3",95.0,66.8,66.8,70.0,66.7,"67.0",19.0,12.2]
+      ]
+    }
+  },
+
   score: { // [claim, vs BERT, vs MSE top-k, detail]
     head:["Claim","vs BERT","vs T-JEPA MSE top-k","Detail"],
     rows:[
@@ -156,6 +191,8 @@ window.DATA = {
       ["Predictor spread equals error, covers completions","n/a","win","spread/skill 1.01; recall 0.64 vs 0.20"],
       ["ImageNet linear top-1, default masking","n/a","loss","−0.6 vs squared error"],
       ["ImageNet linear top-1, large blocks","n/a","win","+9.8 vs squared error (35–40% blocks)"],
+      ["GLUE average, 100M fresh sentences, same compute","win","win","66.7 vs 65.1 vs 63.5"],
+      ["SQuAD F1, 100M fresh sentences, same compute","win","win","19.0 vs 12.5 vs 3.8 (paired +6.5 / +15.2)"],
       ["Pretraining compute (GPU-hours)","loss","loss","37.6 vs BERT 9.5 vs MSE 13.3 (2.8× MSE)"]
     ]
   },

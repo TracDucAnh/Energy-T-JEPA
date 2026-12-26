@@ -197,6 +197,8 @@ function simpleTable(t, head, rows, bestCols, lowerBetter){
 }
 simpleTable($("#tZS"), D.zs.head, D.zs.rows, [1,2,3,4,5,6,7,8]);
 simpleTable($("#tAbl"), D.abl.head, D.abl.rows, [2,3]);
+simpleTable($("#tScale"), D.scale.trend.head, D.scale.trend.rows, [1,2,3,4,5,6,7,8,9]);
+simpleTable($("#tScaleEp"), D.scale.epochs.head, D.scale.epochs.rows, [2,3,4,5,6,8,9]);
 
 /* ───────── tabs ───────── */
 $$("#tabs button").forEach(b => b.addEventListener("click", () => {
@@ -219,9 +221,16 @@ $$("#tabs button").forEach(b => b.addEventListener("click", () => {
       <div class="qcol"><h5>T-JEPA MSE top-k · 3 nearest (cosine)</h5>${mse}${q.mseNote ? `<p class="small muted">${q.mseNote}</p>` : ""}</div>
       <div class="qcol"><h5>Energy T-JEPA · share of 1,000 samples</h5>${en}</div></div>`;
   }
-  D.qual.forEach((q,i) => { const b = el("button", null, q.ctx.split("[MASK]")[0].trim().split(" ").slice(-3).join(" ") + " …"); b.onclick = () => show(i); sel.appendChild(b); });
+  D.qual.forEach((q,i) => { const b = el("button", null, q.tab); b.onclick = () => show(i); sel.appendChild(b); });
   show(0);
 })();
+
+/* ───────── coverage dots ───────── */
+$$(".dots").forEach(host => {
+  const f = +host.dataset.frac * 8;
+  const dots = Array.from({length:8}, (_, i) => { const d = el("i"); d.appendChild(el("s")); host.appendChild(d); return d.firstChild; });
+  onVisible(host, () => requestAnimationFrame(() => dots.forEach((s, i) => { s.style.transitionDelay = i*.12 + "s"; s.style.width = Math.max(0, Math.min(1, f - i))*100 + "%"; })));
+});
 
 /* ───────── bibtex copy ───────── */
 $("#copyBib").addEventListener("click", function(){
@@ -450,25 +459,71 @@ for each image:
 /* ───────── interactive centroid demo ───────── */
 (function(){
   const cv = $("#cv"), ctx = cv.getContext("2d"), W = cv.width, H = cv.height, cx = W/2, cy = H/2 + 6, R = 185;
-  // different masked contexts: completions, their angles on the sphere (deg) and relative likelihoods
+  // 40 masked contexts with plausible completions and relative likelihoods (illustrative, not model outputs)
   const CASES = [
-    {ctx:"she drank a cup of [MASK], which is hot and smells good.", w:["coffee","tea","wine","milk"], a:[212,292,22,104], p:[4,3,1,2]},
-    {ctx:"we took a [MASK] to the airport this morning.", w:["taxi","flight","bus","car","cab"], a:[200,265,330,40,115], p:[3,3,2,2,1]},
-    {ctx:"she opened the [MASK] and let the cat in.", w:["door","window","gate"], a:[250,15,135], p:[5,3,2]},
-    {ctx:"the [MASK] barked at the mail carrier all afternoon.", w:["dog","puppy","hound","pup"], a:[190,230,60,320], p:[6,2,1,1]},
-    {ctx:"he plays [MASK] with his friends every weekend.", w:["football","chess","tennis","games","cards"], a:[205,285,350,70,130], p:[3,2,2,3,1]},
-    {ctx:"the [MASK] rose slowly over the quiet hills.", w:["sun","moon","mist"], a:[300,60,165], p:[5,3,1]},
-    {ctx:"i forgot to bring my [MASK] to the meeting.", w:["laptop","notes","phone","badge","wallet","coat"], a:[200,255,310,5,65,125], p:[3,3,2,1,1,1]}
+    ["she drank a cup of [MASK], which is hot and smells good.", "coffee:4,tea:3,cocoa:2,milk:1"],
+    ["we took a [MASK] to the airport this morning.", "taxi:3,flight:3,bus:2,car:2,cab:1"],
+    ["she opened the [MASK] and let the cat in.", "door:5,window:3,gate:2"],
+    ["the [MASK] barked at the mail carrier all afternoon.", "dog:6,puppy:2,hound:1,pup:1"],
+    ["he plays [MASK] with his friends every weekend.", "football:3,chess:2,tennis:2,games:3,cards:1"],
+    ["the [MASK] rose slowly over the quiet hills.", "sun:5,moon:3,mist:1"],
+    ["i forgot to bring my [MASK] to the meeting.", "laptop:3,notes:3,phone:2,badge:1,wallet:1"],
+    ["the chef added a pinch of [MASK] to the soup.", "salt:5,pepper:3,sugar:1,saffron:1"],
+    ["they spent the summer by the [MASK].", "sea:4,lake:3,river:2,pool:1"],
+    ["he parked the [MASK] outside the bakery.", "car:5,truck:2,van:2,bike:2"],
+    ["the children built a [MASK] in the garden.", "fort:3,snowman:2,treehouse:2,den:1,sandcastle:1"],
+    ["she wrote a long [MASK] to her grandmother.", "letter:6,email:3,poem:1,note:2"],
+    ["the company will [MASK] its new phone next month.", "launch:5,release:3,unveil:2,ship:1"],
+    ["we watched a [MASK] after dinner.", "movie:5,film:3,show:2,game:1,documentary:1"],
+    ["the doctor told him to get more [MASK].", "sleep:4,rest:3,exercise:3,water:1"],
+    ["a flock of [MASK] flew south for the winter.", "birds:5,geese:3,ducks:2,swallows:1"],
+    ["she planted [MASK] along the garden fence.", "roses:3,flowers:4,tomatoes:2,herbs:1,tulips:2"],
+    ["the museum is closed on [MASK].", "mondays:5,sundays:3,holidays:2,tuesdays:2"],
+    ["he ordered a slice of [MASK] for dessert.", "cake:4,pie:3,cheesecake:2,tart:1"],
+    ["the pilot announced a short [MASK].", "delay:5,stop:2,detour:1,turbulence:1"],
+    ["i need to charge my [MASK] before we leave.", "phone:6,laptop:3,camera:1,car:1,watch:1"],
+    ["the student handed in the [MASK] a day early.", "essay:4,homework:3,assignment:3,project:2"],
+    ["thick [MASK] covered the whole valley at dawn.", "fog:4,snow:3,mist:3,clouds:2,frost:1"],
+    ["they adopted a small [MASK] from the shelter.", "dog:4,kitten:3,puppy:3,cat:3,rabbit:1"],
+    ["the singer lost her [MASK] halfway through the tour.", "voice:6,passport:1,guitar:1,band:1"],
+    ["please turn off the [MASK] when you go out.", "lights:5,stove:2,fan:2,heater:1,tv:2"],
+    ["the farmer sold his [MASK] at the local market.", "eggs:3,apples:2,vegetables:3,cheese:1,honey:1"],
+    ["she tied her [MASK] before the race.", "shoes:5,hair:3,laces:3"],
+    ["the old [MASK] creaked in the wind.", "door:3,gate:3,tree:2,sign:2,house:1"],
+    ["he borrowed a [MASK] from the library.", "book:7,dvd:1,magazine:2"],
+    ["we need more [MASK] to finish the bridge.", "steel:3,time:3,money:3,workers:2,concrete:2"],
+    ["the baby finally fell [MASK].", "asleep:8,silent:1,ill:1"],
+    ["the team celebrated their [MASK] all night.", "victory:5,win:4,title:2,promotion:1"],
+    ["a strange [MASK] came from the basement.", "noise:5,smell:3,sound:4,light:1"],
+    ["she poured the [MASK] into two glasses.", "wine:4,juice:3,water:3,milk:1,champagne:2"],
+    ["the [MASK] was delayed by heavy rain.", "match:4,flight:3,train:3,concert:1,race:2"],
+    ["he fixed the broken [MASK] with some glue.", "vase:3,chair:3,toy:2,cup:2,frame:1"],
+    ["the scientist published her [MASK] last spring.", "findings:4,study:4,paper:3,book:2,results:2"],
+    ["they hiked up the [MASK] before sunrise.", "mountain:5,hill:3,trail:3,volcano:1,ridge:1"],
+    ["my neighbor is learning to play the [MASK].", "piano:4,guitar:4,violin:2,drums:2,flute:1"]
   ];
+  // shuffled bag: every sentence appears exactly once per round, in random order, with no immediate repeat
+  let bag = [];
+  function nextCase(){
+    if (!bag.length){
+      bag = CASES.map((_,i) => i);
+      for (let i = bag.length - 1; i > 0; i--){ const k = (Math.random()*(i+1))|0; [bag[i], bag[k]] = [bag[k], bag[i]]; }
+      if (bag[bag.length-1] === caseIdx) bag.unshift(bag.pop());
+    }
+    return bag.pop();
+  }
   let words, T, C, P, caseIdx = -1;
   function pickCase(i){
-    if (i == null){ do { i = (Math.random()*CASES.length)|0; } while (i === caseIdx && CASES.length > 1); }
-    caseIdx = i; const cs = CASES[i];
-    words = cs.w; P = cs.p; const tot = P.reduce((a,b)=>a+b,0);
+    if (i == null) i = nextCase();
+    caseIdx = i; const [text, list] = CASES[i], pairs = list.split(",").map(x => x.split(":"));
+    words = pairs.map(x => x[0]); P = pairs.map(x => +x[1]); const tot = P.reduce((a,b)=>a+b,0);
+    // completions spread around the sphere, with a random rotation and a little jitter
+    const turn = Math.random()*360, gap = 360 / words.length;
+    const cs = {ctx: text, a: words.map((_,k) => turn + k*gap + (Math.random() - .5)*gap*.45)};
     T = cs.a.map(a => { a *= Math.PI/180; return {x: cx + R*Math.cos(a), y: cy + R*Math.sin(a)}; });
     C = {x: T.reduce((s,p,k)=>s+p.x*P[k]/tot,0), y: T.reduce((s,p,k)=>s+p.y*P[k]/tot,0)};
     $("#demoCtx").innerHTML = cs.ctx.replace("[MASK]","<mark>[MASK]</mark>") +
-      `<small>${words.length} plausible completions · likelier ones drawn as targets more often (illustrative)</small>`;
+      `<small>${words.length} plausible completions · likelier ones drawn as targets more often (illustrative) · sentence ${i+1} of ${CASES.length}</small>`;
   }
   let obj = "mse", K = 8, beta = 1, playing = false, steps = 0, mse, samples, trails;
   const rnd = a => (Math.random()*2-1)*a;
@@ -576,11 +631,11 @@ for each image:
   const bar = $("#prog"), links = $$(".nav nav a"), secs = links.map(a => $(a.getAttribute("href"))).filter(Boolean);
   function onScroll(){
     const h = document.documentElement; bar.style.width = (h.scrollTop / Math.max(1, h.scrollHeight - h.clientHeight) * 100) + "%";
-    let cur = null; secs.forEach(s => { if (s.getBoundingClientRect().top < 140) cur = s.id; });
+    let cur = null; secs.forEach(s => { if (s.getBoundingClientRect().top <= innerHeight * .45) cur = s.id; });
     links.forEach(a => a.classList.toggle("act", a.getAttribute("href") === "#" + cur));
   }
   addEventListener("scroll", onScroll, {passive:true}); onScroll();
-  const targets = $$(".card,.fig,.table-wrap,.stat,.mod,.matrix,.verdict,.radar-wrap,.codebox,.cone");
+  const targets = $$(".sec h2,.sec .lead,.bridge,.mult,.cov,.card,.fig,.table-wrap,.stat,.mod,.matrix,.verdict,.radar-wrap,.codebox,.cone");
   if (!("IntersectionObserver" in window) || reduce) return;
   targets.forEach(t => t.classList.add("rv"));
   const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting){ e.target.classList.add("in"); io.unobserve(e.target); } }), {threshold:.08});
@@ -641,5 +696,24 @@ for each image:
   const l = $("#tLean");
   l.innerHTML = "<thead><tr><th>Paper</th><th>Statement</th><th>Lean theorem</th></tr></thead><tbody>" +
     D.lean.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td></tr>`).join("") + "</tbody>";
+})();
+
+/* ───────── focus: dim every section except the one being read ───────── */
+(function(){
+  const secs = $$("main > section");
+  let now = null, queued = false;
+  function update(){
+    queued = false;
+    const h = document.documentElement, line = innerHeight * .45;
+    let cur = secs[0];
+    secs.forEach(s => { if (s.getBoundingClientRect().top <= line) cur = s; });
+    if (h.scrollTop + innerHeight >= h.scrollHeight - 4) cur = secs[secs.length - 1];
+    if (cur === now) return;
+    now = cur;
+    secs.forEach(s => s.classList.toggle("dim", s !== cur));
+  }
+  const queue = () => { if (!queued){ queued = true; requestAnimationFrame(update); } };
+  addEventListener("scroll", queue, {passive:true}); addEventListener("resize", queue);
+  update();
 })();
 })();
