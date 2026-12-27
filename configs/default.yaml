@@ -114,6 +114,7 @@ logging:
   divergence: true          # divergence rule (divergence.py): when a healthy run diverges, write divergence.json
                             # and evaluate its last checkpoint before the onset (downstream.jsonl, prediverge: true)
   stop_on_divergence: false # stop training once the divergence is confirmed (the run counts as finished)
+  stop_after_epoch: null    # end the run after this epoch's evaluation (schedules still span optim.epochs)
 
 eval:
   every_epochs: 10          # frozen-backbone downstream eval → logs/downstream.jsonl

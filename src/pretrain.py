@@ -432,6 +432,12 @@ def main():
         print(f"Stopped at the divergence recorded in {div_path}; nothing to train.")
         return
     check_divergence = lg.get("divergence", True) and diverged is None
+    # logging.stop_after_epoch: end the run after that epoch's evaluation, the schedules still spanning
+    # optim.epochs (an arm reported at an earlier epoch, e.g. a collapsed one: run_seeds_10M.sh)
+    stop_after = lg.get("stop_after_epoch")
+    if stop_after and start_epoch >= stop_after:
+        print(f"Stopped after epoch {stop_after} (logging.stop_after_epoch); nothing to train.")
+        return
 
     model.train()
     stop = False
@@ -530,6 +536,9 @@ def main():
         if evaluated:
             downstream(model.backbone(cfg["eval"]["encoder"]), tokenizer, cfg, device, ep, step, logger)
         model.train()
+        if stop_after and ep >= stop_after:
+            print(f"Stopped after epoch {ep} (logging.stop_after_epoch)", flush=True)
+            break
 
     if stop:
         print(f"Stopped after the divergence (logging.stop_on_divergence); see {div_path}")

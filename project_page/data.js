@@ -191,8 +191,8 @@ window.DATA = {
       ["Predictor spread equals error, covers completions","n/a","win","spread/skill 1.01; recall 0.64 vs 0.20"],
       ["ImageNet linear top-1, default masking","n/a","loss","−0.6 vs squared error"],
       ["ImageNet linear top-1, large blocks","n/a","win","+9.8 vs squared error (35–40% blocks)"],
-      ["GLUE average, 100M fresh sentences, same compute","win","win","66.7 vs 65.1 vs 63.5"],
-      ["SQuAD F1, 100M fresh sentences, same compute","win","win","19.0 vs 12.5 vs 3.8 (paired +6.5 / +15.2)"],
+      ["GLUE average, 100M fresh sentences, same steps","win","win","66.7 vs 65.1 vs 63.5"],
+      ["SQuAD F1, 100M fresh sentences, same steps","win","win","19.0 vs 12.5 vs 3.8 (paired +6.5 / +15.2)"],
       ["Pretraining compute (GPU-hours)","loss","loss","37.6 vs BERT 9.5 vs MSE 13.3 (2.8× MSE)"]
     ]
   },

@@ -8,7 +8,7 @@
 > score**, a strictly proper scoring rule, lets a stochastic **predictor** sample the completions instead of
 > averaging them. Trained by representation prediction alone, with the data and steps of BERT, the resulting
 > text JEPAs outperform masked language modeling with frozen features and match it once fine-tuned, and their last
-> layer avoids BERT's narrow cone. With ten times more data at the same compute, Energy T-JEPA keeps its lead
+> layer avoids BERT's narrow cone. With ten times more data and the same steps, Energy T-JEPA keeps its lead
 > while squared error falls behind. The energy score's gain grows as the context leaves more open, on text and on
 > images.
 
@@ -96,9 +96,9 @@ a paired test (interval excluding zero; Holm across metrics where several are co
 - **Not explained by the cone alone:** the lead on training-free embeddings survives subtracting the mean
   embedding (STS +4.8, duplicates +31.5).
 - **Few labels:** QNLI +2.7 with 100 labels and +2.5 with 1,000.
-- **Ten times more data, same compute** (100M sentences × 3 epochs, same steps): GLUE 66.7 against 65.1 and
+- **Ten times more data, same steps** (100M sentences × 3 epochs): GLUE 66.7 against 65.1 and
   SQuAD F1 19.0 against 12.5; 4 test metrics significantly better and none worse
-  ([Beyond 10M](#beyond-10m-100m-sentences-at-the-same-compute)).
+  ([Beyond 10M](#beyond-10m-100m-sentences-at-the-same-steps)).
 
 **Energy score against squared error (T-JEPA MSE top-k).**
 - **Predictor:**
@@ -123,7 +123,7 @@ completions. The proofs are machine-checked in Lean 4 ([lean/README.md](lean/REA
 - **GLUE average at 10M:** the energy score ties squared error (67.0 against 67.1).
 - **Compute:** the energy score costs 2.8 times the pretraining compute.
 - **Hubness:** Data2vec has fewer hubs than Energy T-JEPA.
-- **Scale:** with ten times more data at the same compute, the GLUE lead over BERT narrows from +4.2 to +1.7
+- **Scale:** with ten times more data and the same steps, the GLUE lead over BERT narrows from +4.2 to +1.7
   (SQuAD F1 widens from +5.4 to +6.5). Larger compute and encoders are untested.
 - **Seeds:** one pretraining run per model at 10M and 100M. At 1M the seed-to-seed sd of the GLUE difference
   from BERT is about 1.1, so the 100M lead is about 1.5 sd.
@@ -205,11 +205,11 @@ reported at epoch 10. **Bold**: best; <ins>underline</ins>: second. All sixteen 
 per-example accuracy, bootstrap over test examples otherwise). Filled markers: significant after Holm
 correction over all comparisons with the baselines.*
 
-### Beyond 10M: 100M sentences at the same compute
+### Beyond 10M: 100M sentences at the same steps
 
 BERT, T-JEPA MSE top-k and Energy T-JEPA (K = 16, β = 1.5) are pretrained again on 100M C4 sentences for 3 epochs:
 the same 293k steps, learning-rate and EMA schedules as the 10M × 30-epoch run, and almost the same tokens seen
-(7.87B against 7.85B). Epochs 1, 2 and 3 end where epochs 10, 20 and 30 of the 10M run end, so the only change is
+(7.87B against 7.85B); steps and tokens are matched, not FLOPs (Energy T-JEPA costs about four times BERT per step). Epochs 1, 2 and 3 end where epochs 10, 20 and 30 of the 10M run end, so the only change is
 that each sentence is seen 3 times instead of 30. The reporting rules, including the divergence rule, were fixed
 before the run ([docs/SCALE_BEYOND.md](docs/SCALE_BEYOND.md)).
 
@@ -222,9 +222,10 @@ before the run ([docs/SCALE_BEYOND.md](docs/SCALE_BEYOND.md)).
 | *Δ Energy T-JEPA* | 0.0 | +4.2 | +1.7 | +1.0 | +1.3 | +0.8 | +2.0 | +0.8 | +1.9 | +0.4 | +5.4 | +6.5 |
 
 1M → 10M grows the data and the compute together (48.8k → 293k steps); 10M → 100M grows only the data. Linear head
-of seed 0; Δ: difference from BERT at the same size, from unrounded scores. † BERT crossed the pre-specified
-divergence rule at step 164k (epoch 1.68: the mean cosine of its sentence embeddings rose from about 0.55 to 0.95)
-and is reported at epoch 1, its last checkpoint before the onset. **Bold**: best at each size.
+of seed 0; Δ: difference from BERT at the same size, from unrounded scores. † BERT is flagged at step 164k by the
+divergence rule fixed in advance (epoch 1.68: the mean cosine of its sentence embeddings rose from about 0.55 to
+0.95), although it does not collapse and its MLM loss keeps falling; it is reported at epoch 1, its last checkpoint
+before step 164k and its best epoch. **Bold**: best at each size.
 
 Every evaluated epoch of the 100M run (Avg 10M: GLUE average of the 10M run at the same step, on repeated data):
 
@@ -240,21 +241,23 @@ Every evaluated epoch of the 100M run (Avg 10M: GLUE average of the 10M run at t
 | | 2 | 95.4 | 68.8 | 39.3 | **82.6** | **79.5** | 66.4 | **70.0** | 60.5 / 62.5 | 74.0 | 56.7 | 66.4 | 66.3 | 17.9 | 11.4 |
 | | 3 | 95.0 | 66.8 | **41.8** | 82.5 | 78.1 | 66.8 | **70.0** | 60.7 / **62.8** | 73.4 | 58.1 | **66.7** | 67.0 | **19.0** | **12.2** |
 
-† After BERT's onset of divergence: shown for completeness, used in no comparison. **Bold**: best among the rows
+† After the rule flags BERT (its MLM loss keeps falling): shown for completeness, used in no comparison. **Bold**: best among the rows
 without †. The untrained encoder reaches SQuAD F1 6.7.
 
 <p align="center"><img src="assets/fig_scale_beyond.png" width="100%"></p>
 
 *Solid: 100M sentences × 3 epochs; dashed: 10M × 30 epochs, at matched steps. (a) GLUE average; (b) SQuAD F1;
-(c) mean cosine of the sentence embeddings, with the 0.95 divergence rule (BERT crosses it at step 164k); (d)
+(c) mean cosine of the sentence embeddings, with the 0.95 threshold of the divergence rule (BERT's crosses it at step 164k); (d)
 centroid gap of the predictor (> 0: the output sits at the centroid of the completions).*
 
 - **Energy T-JEPA keeps its lead over BERT.** It improves at every epoch on fresh data (GLUE 65.4 → 66.4 → 66.7,
   SQuAD F1 14.6 → 17.9 → 19.0). In paired tests (Holm) at 100M it is significantly better than BERT on 4 test
   metrics (POS +0.8, QQP +1.6, SQuAD F1 +6.5, EM +5.8) and worse on none.
-- **BERT's late drop is not caused by repeated data.** On fresh data BERT's sentence embeddings close into a cone
-  (mean cosine 0.95 at epoch 1.68, token effective rank from about 360 to 114) while its MLM loss keeps falling;
-  its STS-B falls from 67.7 to 56.6, as it fell from 70.3 to 52.5 at 10M.
+- **BERT's late drop is not caused by repeated data, and it is not a collapse.** BERT optimizes masked language
+  modeling as intended: its MLM loss keeps falling at 10M and 100M. What declines is its frozen features: on fresh
+  data its sentence embeddings narrow into a cone (mean cosine 0.95 at epoch 1.68, token effective rank from about
+  360 to 114), and its STS-B falls from 67.7 to 56.6, as it fell from 70.3 to 52.5 at 10M. One optimizer and schedule,
+  tuned for no method, serve every model, so the training dynamics favor none of them.
 - **Squared error degrades with fresh data.** T-JEPA MSE top-k ends below BERT (GLUE 63.5; STS-B −11.6, SQuAD F1
   −8.7) and below Energy T-JEPA on 6 test metrics, better on none (SQuAD F1 +15.2 for Energy). It does not
   collapse by the rule: its sentence effective rank stays near 157.
@@ -268,7 +271,7 @@ centroid gap of the predictor (> 0: the output sits at the centroid of the compl
 - **Scope.** One pretraining run per model, 7.9B tokens seen: far below BERT's original pretraining.
 
 Figure: `python src/plot_scale_beyond.py --r10 runs/full_metric_10M --r100 results/scale_beyond_100M_ep3 --onset 164000`.
-Paper: appendix "Scaling the Data at Equal Compute".
+Paper: appendix "Scaling the Data at Equal Steps".
 
 ### Centroid degeneracy
 

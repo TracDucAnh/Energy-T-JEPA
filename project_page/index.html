@@ -160,7 +160,7 @@
 <!-- ───────────────────────── SCALE BEYOND ───────────────────────── -->
 <section id="scale" class="sec">
   <div class="wrap">
-    <p class="kicker left">Ten times more data · same compute</p>
+    <p class="kicker left">Ten times more data · same steps</p>
     <h2>100M fresh sentences: Energy T-JEPA keeps its lead</h2>
     <p class="lead">The same three models, now on 100M C4 sentences for 3 epochs instead of 10M for 30: the same 293k steps, learning-rate and EMA schedules, and almost the same tokens seen (7.87B vs 7.85B).
     Epochs 1, 2 and 3 end where epochs 10, 20 and 30 of the 10M run end, so the only change is that each sentence is seen 3 times instead of 30.
@@ -169,20 +169,20 @@
     <div class="mults">
       <div class="mult"><b>+1.7</b><span>GLUE average at 100M, frozen linear probe</span><small>66.7 vs BERT 65.1</small></div>
       <div class="mult"><b>+6.5</b><span>SQuAD F1 at 100M, frozen</span><small>19.0 vs BERT 12.5 (+5.4 at 10M)</small></div>
-      <div class="mult"><b>0.95</b><span>BERT's sentence cosine at epoch 1.68, on fresh data</span><small>its drop is the cone forming, not repetition</small></div>
+      <div class="mult"><b>0.95</b><span>BERT's sentence cosine at epoch 1.68, on fresh data</span><small>a cone forming while its MLM loss falls, not repetition</small></div>
       <div class="mult"><b>16.4 → 3.8</b><span>SQuAD F1 of T-JEPA MSE top-k, 10M → 100M</span><small>below the untrained encoder (6.7)</small></div>
     </div>
 
     <figure class="fig"><img src="static/fig_scale_beyond.png" alt="GLUE, SQuAD, sentence cosine and centroid gap over training at 10M and 100M" loading="lazy">
-    <figcaption>Solid: 100M sentences × 3 epochs; dashed: 10M × 30 epochs, at matched steps. (a) GLUE average. (b) SQuAD F1. (c) Mean cosine of sentence embeddings, with the 0.95 divergence rule; BERT crosses it at step 164k. (d) Predictor centroid gap: above zero, the prediction sits closer to the average of the completions than to any one of them.</figcaption></figure>
+    <figcaption>Solid: 100M sentences × 3 epochs; dashed: 10M × 30 epochs, at matched steps. (a) GLUE average. (b) SQuAD F1. (c) Mean cosine of sentence embeddings, with the 0.95 threshold of the divergence rule; BERT's crosses it at step 164k while its MLM loss keeps falling. (d) Predictor centroid gap: above zero, the prediction sits closer to the average of the completions than to any one of them.</figcaption></figure>
 
     <h3 class="sub">From 1M to 100M</h3>
     <div class="table-wrap"><table class="data" id="tScale"></table></div>
-    <p class="note small">Frozen encoders, linear head of seed 0. 1M → 10M grows data and compute together; 10M → 100M grows only the data. † BERT crossed the divergence rule at step 164k (epoch 1.68) and is reported at epoch 1, its last checkpoint before the onset. Highlighted: best at each size.</p>
+    <p class="note small">Frozen encoders, linear head of seed 0. 1M → 10M grows data and compute together; 10M → 100M grows only the data. † BERT is flagged by the divergence rule at step 164k (epoch 1.68). It does not collapse, and its MLM loss keeps falling, but its frozen features decline; it is reported at epoch 1, its best epoch. Highlighted: best at each size.</p>
 
     <h3 class="sub">Every epoch of the 100M run</h3>
     <div class="table-wrap"><table class="data" id="tScaleEp"></table></div>
-    <p class="note small">Selected columns; the paper's appendix gives every GLUE task. † After BERT's onset of divergence: shown for completeness, used in no comparison. The 10M column is the GLUE average of the 10M run at the same step, on repeated data.</p>
+    <p class="note small">Selected columns; the paper's appendix gives every GLUE task. † After the rule flags BERT: shown for completeness, used in no comparison. The 10M column is the GLUE average of the 10M run at the same step, on repeated data.</p>
 
     <div class="cards three">
       <article class="card">
@@ -378,7 +378,7 @@
         <span class="chip c-res">Result</span>
         <h3>Latent-only text JEPA that beats MLM</h3>
         <p>With BERT's data, backbone and steps, and no token reconstruction, frozen features beat BERT
-        (GLUE 67.0 vs 62.8), and keep the lead with ten times more data at the same compute. Fine-tuned, it matches BERT. The last layer avoids BERT's narrow cone. The same objective also helps I-JEPA on images (small-scale, promising).</p>
+        (GLUE 67.0 vs 62.8), and keep the lead with ten times more data and the same steps. Fine-tuned, it matches BERT. The last layer avoids BERT's narrow cone. The same objective also helps I-JEPA on images (small-scale, promising).</p>
       </article>
     </div>
   </div>
@@ -522,7 +522,7 @@
       <article class="card warn"><h3>Fine-tuning</h3><p>Once fully fine-tuned, the T-JEPA models match BERT, not beat it: GLUE-5 average 71.8 vs 71.8.</p></article>
       <article class="card warn"><h3>Energy vs MSE on GLUE</h3><p>At 10M the two tie on the frozen GLUE average (67.0 vs 67.1), and the energy score's edge is the predictor, long-context ambiguity and geometry. With 100M fresh sentences, squared error falls behind (66.7 vs 63.5).</p></article>
       <article class="card warn"><h3>Compute</h3><p>K = 16 makes pretraining 2.8× slower than T-JEPA MSE top-k (37.6 vs 13.3 GPU-hours; BERT 9.5).</p></article>
-      <article class="card warn"><h3>Scale</h3><p>BERT-base on at most 7.9B tokens. With ten times more data at the same compute the GLUE lead narrows from +4.2 to +1.7, while SQuAD widens to +6.5. Larger compute and encoders are untested.</p></article>
+      <article class="card warn"><h3>Scale</h3><p>BERT-base on at most 7.9B tokens. With ten times more data and the same steps the GLUE lead narrows from +4.2 to +1.7, while SQuAD widens to +6.5. Larger compute and encoders are untested.</p></article>
       <article class="card warn"><h3>Hubness &amp; vision</h3><p>Data2vec has fewer hubs than Energy T-JEPA. Alignment with vision encoders ties BERT.</p></article>
       <article class="card warn"><h3>Single seed</h3><p>One pretraining run per model at 10M and 100M. At 1M, three seeds give a GLUE sd of 0.6–0.7 per model and about 1.1 for the difference from BERT: well below the 10M lead, close to the 100M one.</p></article>
     </div>
