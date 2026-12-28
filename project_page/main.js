@@ -819,38 +819,52 @@ for each image:
   const NS = "http://www.w3.org/2000/svg";
   const STEPS = [
     ["Mask", 1300, "Hide a span with <b>[MASK]</b>."],
-    ["Encode", 1900, "<b>Context encoder</b> (BERT-base, 12 layers) reads the masked sentence."],
-    ["Noise", 1700, "Draw <b>K</b> noise vectors <b>ε ~ N(0, I)</b>, one per sample."],
-    ["Predict", 2200, "<b>Predictor</b> (4 layers) turns context + ε into <b>K samples</b> per masked token."],
-    ["Target", 2300, "<b>EMA target encoder</b> reads the full sentence. <b>z*</b> = mean of its top-8 layer-normed layers, no gradient."],
+    ["Encode", 1800, "<b>Context encoder</b> (BERT-base, 12 layers) reads the masked sentence."],
+    ["Noise", 1600, "Draw <b>K</b> noise vectors <b>ε&nbsp;~&nbsp;N(0,&nbsp;I)</b>, one per sample."],
+    ["Predict", 2100, "<b>Predictor</b> (4 layers) turns context + ε into <b>K samples</b> per masked token."],
+    ["Target", 1800, "<b>Target encoder</b>, an EMA copy with no gradient, reads the full sentence."],
+    ["Top-8 LN", 3000, "Take its <b>top 8 layers</b>, layer-norm each, average, layer-norm again: target <b>z*</b>."],
     ["Score", 3200, "<b>Energy score</b>: pull samples to z*, push them apart. Over training they cover the plausible words, not their centroid."],
-    ["EMA", 1700, "Target encoder weights follow the context encoder by <b>EMA</b>."]
+    ["EMA", 1600, "Target encoder weights follow the context encoder by <b>EMA</b>."]
   ];
-  const W = ["The","cat","sat","on","the","mat"], MASK = [2,3], N = 6, TW = 62, TH = 20, TP = 23;
-  const TT = 52, TB = 262;                                   // token columns, top and bottom
+  const W = ["The","cat","sat","on","the","mat"], MASK = [2,3], TW = 62, TH = 20, TP = 23;
+  const TT = 36, TB = 244, MT = 100, MB = 314;              // token columns; lane mid-lines
   const tyc = (y0, i) => y0 + i*TP + TH/2;
   const mk = (tag, at, parent) => { const e = document.createElementNS(NS, tag); for (const k in at) e.setAttribute(k, at[k]); (parent || svg).appendChild(e); return e; };
   const txt = (s, at, parent) => { const e = mk("text", at, parent); e.textContent = s; return e; };
   const show = (e, v) => { e.classList.toggle("hide", v === 0); e.classList.toggle("dim", v === .5); };
   const E = x => x < .5 ? 2*x*x : 1 - Math.pow(-2*x + 2, 2)/2;
+  const cl = x => Math.min(1, Math.max(0, x));
 
   const defs = mk("defs", {});
-  ["bg","be","ba"].forEach(id => {
+  ["be","ba"].forEach(id => {
     const m = mk("marker", {id, viewBox:"0 0 10 10", refX:"8", refY:"5", markerWidth:"6", markerHeight:"6", orient:"auto-start-reverse"}, defs);
-    mk("path", {d:"M0 0L10 5L0 10z", class:{bg:"lg-g", be:"lg-e", ba:"lg-a"}[id]}, m);
+    mk("path", {d:"M0 0L10 5L0 10z", class:{be:"lg-e", ba:"lg-a"}[id]}, m);
   });
-  const hd = (s, x, y, a) => txt(s, {x, y, "text-anchor":a || "middle", class:"hd"});
-  hd("masked input", 41, TT - 10); hd("full input", 41, TB - 10);
+  const hd = (s, x, y) => txt(s, {x, y, "text-anchor":"middle", class:"hd"});
+  hd("masked input", 41, TT - 8); hd("full input", 41, TB - 8);
 
-  // arrows
+  // geometry of the top-8 → LN → mean → LN → z* pipeline
+  const CH = {x:296, w:44, y0:250, p:17, h:13};             // 8 LN chips
+  const chipY = j => CH.y0 + j*CH.p + CH.h/2;
+  const MEAN = {x:368, w:48}, LNB = {x:428, w:38}, Z = {x:484, w:60};
+  const ES = {x:650, y:80, w:240, h:270};
+
+  // static wiring
   const arrG = mk("g", {class:"arr"});
   const arrow = d => mk("path", {d, "marker-end":"url(#ba)"}, arrG);
-  arrow(`M74 115 H89`); arrow(`M262 115 H305`); arrow(`M466 115 H497`); arrow(`M74 325 H89`);
-  arrow(`M262 325 H293`); arrow(`M436 325 H457`); arrow(`M530 325 H557`); arrow(`M590 173 V207`);
-  txt("sg", {x:543, y:318, "text-anchor":"middle", class:"lg lg-e"});
+  arrow(`M74 ${MT} H89`); arrow(`M262 ${MT} H309`); arrow(`M470 ${MT} H501`); arrow(`M74 ${MB} H89`);
+  arrow(`M${MEAN.x + MEAN.w} ${MB} H${LNB.x - 3}`); arrow(`M${LNB.x + LNB.w} ${MB} H${Z.x - 3}`);
+  arrow(`M${Z.x + Z.w} ${MB} H${ES.x - 3}`); arrow(`M618 ${MT} H${ES.x - 3}`);
+  txt("sg", {x:(Z.x + Z.w + ES.x)/2, y:MB - 7, "text-anchor":"middle", class:"lg lg-e"});
+  const bus = mk("g", {class:"bus"});
+  for (let j = 0; j < 8; j++){
+    mk("path", {d:`M262 ${chipY(j)} H${CH.x}`}, bus);
+    mk("path", {d:`M${CH.x + CH.w} ${chipY(j)} C${CH.x + CH.w + 16} ${chipY(j)} ${MEAN.x - 14} ${MB} ${MEAN.x} ${MB}`}, bus);
+  }
 
   const pkG = mk("g", {});
-  const pk = [...Array(10)].map(() => mk("circle", {r:"4.5", class:"pk", opacity:"0"}, pkG));
+  const pk = [...Array(12)].map(() => mk("circle", {r:"4.2", class:"pk", opacity:"0"}, pkG));
 
   // tokens
   const tok = y0 => W.map((w, i) => {
@@ -864,89 +878,109 @@ for each image:
   const box = (cls, x, y, w, h, name) => {
     const g = mk("g", {class:"box " + cls});
     mk("rect", {x, y, width:w, height:h, rx:"12"}, g);
-    txt(name, {x:x + w/2, y:y + 19, "text-anchor":"middle", class:"nm"}, g);
+    if (name) txt(name, {x:x + w/2, y:y + 18, "text-anchor":"middle", class:"nm"}, g);
     return g;
   };
   const bars = (x0, y0, h, n, step, w, g, cls) => [...Array(n)].map((_, k) => mk("rect", {x:x0 + k*step, y:y0, width:w, height:h, rx:"2", class:"bar " + cls(k)}, g));
-  const bCtx = box("b-ctx", 92, 40, 170, 150, "Context encoder");
-  const ctxBars = bars(109, 62, 116, 12, 12, 8, bCtx, () => "lc");
-  const bTgt = box("b-tgt", 92, 250, 170, 150, "Target encoder (EMA)");
-  const tgtBars = bars(109, 272, 116, 12, 12, 8, bTgt, k => k >= 4 ? "lt top" : "lt");
-  const bPred = box("b-pred", 296, 40, 170, 150, "Predictor");
-  const predBars = [mk("rect", {x:308, y:68, width:10, height:112, rx:"2", class:"bar lp"}, bPred),
-    ...bars(360, 68, 112, 4, 16, 10, bPred, () => "lp"), mk("rect", {x:432, y:68, width:10, height:112, rx:"2", class:"bar lp"}, bPred)];
+  const bCtx = box("b-ctx", 92, 28, 170, 144, "Context encoder");
+  const ctxBars = bars(109, 50, 112, 12, 12, 8, bCtx, () => "lc");
+  const bTgt = box("b-tgt", 92, 236, 170, 156, "Target encoder");
+  const tgtBars = bars(109, 258, 124, 12, 12, 8, bTgt, k => k >= 4 ? "lt top" : "lt");
+  const bPred = box("b-pred", 300, 28, 170, 144, "Predictor");
+  const predBars = [mk("rect", {x:312, y:50, width:10, height:112, rx:"2", class:"bar lp"}, bPred),
+    ...bars(372, 50, 112, 4, 16, 10, bPred, () => "lp"), mk("rect", {x:444, y:50, width:10, height:112, rx:"2", class:"bar lp"}, bPred)];
   const plus = mk("g", {class:"plus"}, bPred);
-  mk("circle", {cx:338, cy:124, r:"10"}, plus); txt("+", {x:338, y:129, "text-anchor":"middle"}, plus);
-  const bEps = box("b-eps", 288, 204, 100, 28, ""); txt("ε ~ N(0, I)", {x:338, y:223, "text-anchor":"middle", class:"sb2"}, bEps);
-  mk("path", {d:"M338 204 V137", class:"arr-top", "marker-end":"url(#ba)"});
-  const bAvg = mk("g", {class:"box b-tgt"});
-  mk("rect", {x:296, y:300, width:140, height:50, rx:"10"}, bAvg);
-  txt("mean of top-8", {x:366, y:321, "text-anchor":"middle", class:"sb2"}, bAvg);
-  txt("LN layers, then LN", {x:366, y:337, "text-anchor":"middle", class:"sb2"}, bAvg);
+  mk("circle", {cx:347, cy:MT, r:"10"}, plus); txt("+", {x:347, y:MT + 5, "text-anchor":"middle"}, plus);
+  const bEps = box("b-eps", 297, 184, 100, 26, ""); txt("ε ~ N(0, I)", {x:347, y:201, "text-anchor":"middle", class:"sb2"}, bEps);
+  mk("path", {d:`M347 184 V${MT + 13}`, class:"arr-top", "marker-end":"url(#ba)"});
+
+  // top-8 LN chips, mean, LN, z*
+  hd("top-8", CH.x + CH.w/2, CH.y0 - 6);
+  const chips = [...Array(8)].map((_, j) => {
+    const g = mk("g", {class:"chip8"});
+    mk("rect", {x:CH.x, y:CH.y0 + j*CH.p, width:CH.w, height:CH.h, rx:"3"}, g);
+    txt("LN", {x:CH.x + CH.w/2, y:CH.y0 + j*CH.p + 10, "text-anchor":"middle"}, g);
+    return g;
+  });
+  const bMean = box("b-tgt", MEAN.x, MB - 13, MEAN.w, 26, ""); txt("mean", {x:MEAN.x + MEAN.w/2, y:MB + 4, "text-anchor":"middle", class:"sb2"}, bMean);
+  const bLN = box("b-tgt", LNB.x, MB - 13, LNB.w, 26, ""); txt("LN", {x:LNB.x + LNB.w/2, y:MB + 4, "text-anchor":"middle", class:"sb2"}, bLN);
   const zbox = mk("g", {class:"zbox"});
-  mk("rect", {x:460, y:306, width:70, height:38, rx:"10"}, zbox); txt("z*", {x:495, y:331, "text-anchor":"middle", class:"nm"}, zbox);
+  mk("rect", {x:Z.x, y:MB - 19, width:Z.w, height:38, rx:"10"}, zbox); txt("z*", {x:Z.x + Z.w/2, y:MB + 6, "text-anchor":"middle", class:"nm"}, zbox);
 
   // K samples stack
   const cards = [0,1,2,3].map(k => {
     const g = mk("g", {class:"scard"});
-    mk("rect", {x:500 + k*7, y:78 + k*7, width:100, height:66, rx:"9"}, g);
+    mk("rect", {x:505 + k*6, y:62 + k*6, width:94, height:58, rx:"9"}, g);
     return g;
   });
-  txt("K samples", {x:571, y:120, "text-anchor":"middle", class:"nm"}, cards[3]);
-  txt("ẑ₁ … ẑₖ", {x:571, y:137, "text-anchor":"middle", class:"sb2"}, cards[3]);
+  txt("K samples", {x:570, y:98, "text-anchor":"middle", class:"nm"}, cards[3]);
+  txt("ẑ₁ … ẑₖ", {x:570, y:114, "text-anchor":"middle", class:"sb2"}, cards[3]);
 
   // energy-score panel
-  const bES = box("b-loss", 560, 210, 330, 190, "Energy score");
-  const sub2 = txt("attract to z*, repel each other", {x:725, y:247, "text-anchor":"middle", class:"sb2"}, bES);
-  const MODES = [["sat", 650, 305, true], ["lay", 815, 292], ["rested", 735, 375]];
-  const cen = {x:(650 + 815 + 735)/3, y:(305 + 292 + 375)/3};
+  const bES = box("b-loss", ES.x, ES.y, ES.w, ES.h, "Energy score");
+  txt("attract to z*, repel each other", {x:ES.x + ES.w/2, y:ES.y + 35, "text-anchor":"middle", class:"sb2"}, bES);
+  const MODES = [["sat", 700, 190, true], ["lay", 832, 168], ["rested", 772, 296]];
+  const cen = {x:(700 + 832 + 772)/3, y:(190 + 168 + 296)/3};
   MODES.forEach(([w, x, y, isT]) => {
     mk("circle", {cx:x, cy:y, r:isT ? 7 : 5, class:isT ? "mode tgt" : "mode"}, bES);
-    txt(isT ? w + " = z*" : w, {x:x + 13, y:y + 4, class:"sb2"}, bES);
+    txt(isT ? w + " = z*" : w, {x:x + 12, y:y + 4, class:"sb2"}, bES);
   });
-  const cx0 = mk("path", {d:`M${cen.x-5} ${cen.y-5}l10 10m0 -10l-10 10`, class:"cen"}, bES);
+  mk("path", {d:`M${cen.x-5} ${cen.y-5}l10 10m0 -10l-10 10`, class:"cen"}, bES);
   txt("centroid", {x:cen.x + 9, y:cen.y + 4, class:"sb2 cen-l"}, bES);
   const seed = [[-.6,.5],[.7,-.4],[.2,.8],[-.8,-.3],[.5,.6],[-.3,-.9]];
   const ESD = seed.map(([a, b], k) => {
-    const [_, mx, my] = MODES[k % 3];
-    return {sx: cen.x + a*7, sy: cen.y + b*7, ex: mx - 6 - Math.abs(a)*12, ey: my + b*12, c: mk("circle", {r:"5", class:"esd"}, bES),
-      l: mk("line", {class:"att"}, bES)};
+    const [, mx, my] = MODES[k % 3];
+    return {sx: cen.x + a*7, sy: cen.y + b*7, ex: mx - 6 - Math.abs(a)*12, ey: my + b*12, c: mk("circle", {r:"5", class:"esd"}, bES), l: mk("line", {class:"att"}, bES)};
   });
 
-  // EMA arrow
-  const ema = mk("path", {d:"M177 191 V247", class:"flow-e", "marker-end":"url(#be)"});
-  const eLab = txt("EMA", {x:186, y:224, class:"lg lg-e"});
+  const ema = mk("path", {d:"M177 173 V231", class:"flow-e", "marker-end":"url(#be)"});
+  const eLab = txt("EMA", {x:186, y:206, class:"lg lg-e"});
 
   let si = -1, t0 = 0, playing = !reduce, visible = true, raf = 0, cur = 0;
   function render(s, p){
     const after = (k, q) => s > k || (s === k && p >= q), m = i => MASK.includes(i);
     tTop.forEach((t, i) => { const h = after(0, .3) && m(i); t.g.classList.toggle("mk", h); t.t.textContent = h ? "[MASK]" : W[i]; });
     tBot.forEach((t, i) => t.g.classList.toggle("tg", after(0, .3) && m(i)));
-    bCtx.classList.toggle("on", s === 1); bPred.classList.toggle("on", s === 2 || s === 3); bTgt.classList.toggle("on", s === 4 || s === 6);
-    bAvg.classList.toggle("on", s === 4); bEps.classList.toggle("on", s === 2); bES.classList.toggle("on", s === 5);
+    bCtx.classList.toggle("on", s === 1); bPred.classList.toggle("on", s === 2 || s === 3); bTgt.classList.toggle("on", s === 4 || s === 7);
+    bEps.classList.toggle("on", s === 2); bES.classList.toggle("on", s === 6);
+    bMean.classList.toggle("on", s === 5 && p > .6 && p < .85); bLN.classList.toggle("on", s === 5 && p > .75);
     ctxBars.forEach((b, k) => b.classList.toggle("on", s === 1 && p*1.15 > k/12));
-    tgtBars.forEach((b, k) => b.classList.toggle("on", (s === 4 && p*1.6 > k/12) || s === 6));
+    // target: every layer runs, then the top 8 light up one by one and hand their output to an LN chip
+    tgtBars.forEach((b, k) => {
+      const run = s === 4 && p*1.3 > k/12 + .3, pick = s === 5 && k >= 4 && p < .62 && p > (k - 4)*.045;
+      b.classList.toggle("on", run || pick || s === 7);
+      b.classList.toggle("pick", pick);
+    });
+    chips.forEach((c, j) => { const a = after(5, .08 + j*.045 + .12); show(c, a ? 1 : 0); c.classList.toggle("on", s === 5 && a && p < .7); });
     predBars.forEach((b, k) => b.classList.toggle("on", s === 3 && p*1.3 > k/6));
     plus.classList.toggle("on", s === 2 || s === 3);
     cards.forEach((c, k) => show(c, after(3, .2 + k*.18) ? 1 : 0));
-    show(zbox, after(4, .85) ? 1 : 0);
-    // energy-score dots: start at the centroid, spread over the plausible words
-    const q = s === 5 ? E(Math.min(1, Math.max(0, (p - .3)/.6))) : after(5, 1) ? 1 : 0, vis = after(5, .25);
+    show(bus, after(5, .1) ? 1 : 0);
+    show(zbox, after(5, .9) ? 1 : 0);
+    const q = s === 6 ? E(cl((p - .3)/.6)) : after(6, 1) ? 1 : 0, vis = after(6, .25);
     ESD.forEach(d => {
       const x = d.sx + (d.ex - d.sx)*q, y = d.sy + (d.ey - d.sy)*q;
       d.c.setAttribute("cx", x); d.c.setAttribute("cy", y); show(d.c, vis ? 1 : 0);
       d.l.setAttribute("x1", x); d.l.setAttribute("y1", y); d.l.setAttribute("x2", MODES[0][1]); d.l.setAttribute("y2", MODES[0][2]);
-      show(d.l, s === 5 && p > .3 && p < .75 ? 1 : 0);
+      show(d.l, s === 6 && p > .3 && p < .75 ? 1 : 0);
     });
-    show(ema, s === 6 ? 1 : 0); ema.classList.toggle("run", s === 6 && !reduce); show(eLab, s === 6 ? 1 : 0);
+    show(ema, s === 7 ? 1 : 0); ema.classList.toggle("run", s === 7 && !reduce); show(eLab, s === 7 ? 1 : 0);
+
     const legs = [];
-    if (s === 1 && p < .75){ const e = E(p/.75); W.forEach((_, i) => { if (!m(i)) legs.push(["p-ctx", 72, tyc(TT, i), 177, 120, e]); }); }
-    if (s === 2 && p < .9){ for (let k = 0; k < 4; k++){ const e = (p - k*.15)/.4; if (e > 0 && e < 1) legs.push(["p-eps", 338, 218, 338, 124, E(e)]); } }
-    if (s === 3 && p < .5){ const e = E(p/.5); legs.push(["p-ctx", 262, 115, 338, 124, e]); }
-    if (s === 3 && p >= .3 && p < .9){ for (let k = 0; k < 4; k++){ const e = (p - .3 - k*.08)/.35; if (e > 0 && e < 1) legs.push(["p-pred", 442, 124, 540 + k*7, 110 + k*7, E(e)]); } }
-    if (s === 4 && p < .5){ const e = E(p/.5); W.forEach((_, i) => legs.push(["p-tgt", 72, tyc(TB, i), 177, 330, e])); }
-    if (s === 4 && p >= .45 && p < .9){ const e = E((p - .45)/.45); legs.push(["p-tgt", 262, 325, 366, 325, e]); legs.push(["p-tgt", 366, 325, 495, 325, Math.max(0, (e - .5)*2)]); }
-    if (s === 5 && p < .3){ const e = E(p/.3); legs.push(["p-pred", 590, 172, cen.x, cen.y, e]); legs.push(["p-tgt", 530, 325, MODES[0][1], MODES[0][2], e]); }
+    if (s === 1 && p < .75){ const e = E(p/.75); W.forEach((_, i) => { if (!m(i)) legs.push(["p-ctx", 72, tyc(TT, i), 177, MT, e]); }); }
+    if (s === 2 && p < .9){ for (let k = 0; k < 4; k++){ const e = (p - k*.15)/.4; if (e > 0 && e < 1) legs.push(["p-eps", 347, 197, 347, MT, E(e)]); } }
+    if (s === 3 && p < .5) legs.push(["p-ctx", 262, MT, 347, MT, E(p/.5)]);
+    if (s === 3 && p >= .3 && p < .9){ for (let k = 0; k < 4; k++){ const e = (p - .3 - k*.08)/.35; if (e > 0 && e < 1) legs.push(["p-pred", 454, MT, 540 + k*6, 88 + k*6, E(e)]); } }
+    if (s === 4 && p < .55){ const e = E(p/.55); W.forEach((_, i) => legs.push(["p-tgt", 72, tyc(TB, i), 177, MB, e])); }
+    if (s === 5){
+      for (let j = 0; j < 8; j++){                      // top layer j+5 → its LN chip
+        const e = (p - .08 - j*.045)/.14;
+        if (e > 0 && e < 1){ const bx = 109 + (j + 4)*12 + 4; legs.push(["p-tgt", bx, 300, CH.x + CH.w/2, chipY(j), E(e)]); }
+      }
+      if (p > .58 && p < .78){ const e = E((p - .58)/.2); for (let j = 0; j < 8; j += 2) legs.push(["p-tgt", CH.x + CH.w, chipY(j), MEAN.x + MEAN.w/2, MB, e]); }
+      if (p > .76 && p < .92){ const e = E((p - .76)/.16); legs.push(["p-tgt", MEAN.x + MEAN.w, MB, Z.x + Z.w/2, MB, e]); }
+    }
+    if (s === 6 && p < .3){ const e = E(p/.3); legs.push(["p-pred", 618, MT, cen.x, cen.y, e]); legs.push(["p-tgt", Z.x + Z.w, MB, MODES[0][1], MODES[0][2], e]); }
     pk.forEach((c, k) => {
       const L = legs[k];
       if (!L || reduce){ c.setAttribute("opacity", 0); return; }
@@ -975,7 +1009,7 @@ for each image:
     if (v){ t0 = performance.now(); raf = requestAnimationFrame(loop); }
   }
   $("#arPlay").onclick = () => { if (!playing && cur === STEPS.length - 1) cur = 0; setPlay(!playing); };
-  if (reduce){ cur = 5; render(5, 1); $("#arPlay").textContent = "Play"; } else render(0, 0);
+  if (reduce){ cur = 6; render(6, 1); $("#arPlay").textContent = "Play"; } else render(0, 0);
   if ("IntersectionObserver" in window) new IntersectionObserver(es => es.forEach(e => {
     visible = e.isIntersecting;
     if (visible && playing){ cancelAnimationFrame(raf); t0 = performance.now(); raf = requestAnimationFrame(loop); }

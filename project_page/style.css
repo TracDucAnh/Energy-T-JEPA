@@ -417,3 +417,11 @@ main > section.dim > *{opacity:.22;filter:saturate(.4)}
 .jpsvg .att{stroke:var(--teal);stroke-width:1;stroke-dasharray:2 3}
 .jpsvg .pk.p-eps{fill:var(--violet)}
 .jpsvg .arr-top{fill:none;stroke:var(--muted);stroke-width:1.5}
+.jpsvg .bus path{fill:none;stroke:var(--teal);stroke-width:1;opacity:.45}
+.jpsvg .bus{transition:opacity .4s}
+.jpsvg .chip8{transition:opacity .3s}
+.jpsvg .chip8 rect{fill:var(--card);stroke:var(--teal);stroke-width:1.3;transition:fill .25s}
+.jpsvg .chip8 text{font-size:9.5px;font-weight:700;fill:var(--teal)}
+.jpsvg .chip8.on rect{fill:color-mix(in srgb,var(--teal) 28%,var(--card))}
+.jpsvg .bar.lt.pick{fill:var(--teal);stroke:var(--ink);stroke-width:1.5}
+.jpsvg .box.on.b-tgt rect{stroke:var(--teal);stroke-width:2.5}
