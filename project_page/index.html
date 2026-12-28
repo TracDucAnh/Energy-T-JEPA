@@ -16,6 +16,7 @@
   <div class="wrap nav-in">
     <a class="brand" href="#top"><span class="dot"></span>Energy T-JEPA</a>
     <nav>
+      <a href="#jepa">JEPA</a>
       <a href="#demo">Demo</a>
       <a href="#results">vs BERT</a>
       <a href="#scale">100M</a>
@@ -52,7 +53,41 @@
       <div class="stat"><b data-count="9.8" data-dec="1" data-prefix="+">0</b><span>ImageNet top-1 gain over MSE, large blocks<br><i>vs −0.6 at default</i></span></div>
     </div>
   </div>
-  <div class="wrap"><a class="bridge" href="#demo"><span>Where does the gain come from? Start with the problem itself: a masked word has more than one right answer.</span><i aria-hidden="true">↓</i></a></div>
+  <div class="wrap"><a class="bridge" href="#jepa"><span>Where does the gain come from? First, a one-minute primer on what a JEPA is.</span><i aria-hidden="true">↓</i></a></div>
+</section>
+
+<!-- ───────────────────────── JEPA PRIMER ───────────────────────── -->
+<section id="jepa" class="sec">
+  <div class="wrap">
+    <h2>First, what is a JEPA?</h2>
+    <p class="lead">A JEPA hides part of the input and predicts the <em>representation</em> of the hidden part, not its pixels or words.
+    It is used for images (I-JEPA), video (V-JEPA) and text (T-JEPA).</p>
+
+    <div class="jp">
+      <div class="jp-fig"><svg id="jpSvg" viewBox="0 0 800 330" role="img"
+        aria-label="JEPA training step: hide some pieces of the input, encode the visible pieces with the context encoder and the full input with the target encoder, predict the vectors of the hidden pieces, compare them with the targets, update by gradient and EMA"></svg></div>
+      <div class="jp-side">
+        <div class="jp-steps" id="jpSteps" role="tablist" aria-label="Steps of one JEPA training step"></div>
+        <p class="jp-cap" id="jpCap" aria-live="polite"></p>
+        <button class="btn" id="jpPlay">Pause</button>
+      </div>
+    </div>
+
+    <div class="cards four jp-cards">
+      <article class="card"><span class="chip jc-ctx">Context encoder</span><p>Encodes the visible pieces. Kept after training.</p></article>
+      <article class="card"><span class="chip jc-tgt">Target encoder</span><p>EMA copy that encodes the full input. No gradient.</p></article>
+      <article class="card"><span class="chip jc-pred">Predictor</span><p>Small network that fills in the hidden vectors.</p></article>
+      <article class="card"><span class="chip jc-loss">Loss</span><p>Distance in embedding space. Nothing is reconstructed.</p></article>
+    </div>
+
+    <div class="jp-catch">
+      <h3>The catch</h3>
+      <p>A hidden piece can have several right answers (<em>the cat sat on the [MASK]</em>: mat, rug, sofa).
+      Squared error then predicts their average, the <strong>centroid</strong>, which matches none of them.
+      Energy T-JEPA predicts K samples scored by the energy score instead.</p>
+    </div>
+  </div>
+  <div class="wrap"><a class="bridge" href="#demo"><span>See it on a toy example.</span><i aria-hidden="true">↓</i></a></div>
 </section>
 
 <!-- ───────────────────────── DEMO ───────────────────────── -->

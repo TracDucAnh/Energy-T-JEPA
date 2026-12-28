@@ -626,6 +626,184 @@ for each image:
   onVisible(cv, () => { if (!reduce) setPlay(true); });
 })();
 
+/* ───────── JEPA primer: one training step, looped ───────── */
+(function(){
+  const svg = $("#jpSvg"); if (!svg) return;
+  const NS = "http://www.w3.org/2000/svg";
+  const STEPS = [
+    ["Input", 1200, "An input split into pieces: image patches, words or video frames."],
+    ["Mask", 1500, "Hide some pieces. Their positions become the targets."],
+    ["Encode", 2200, "<b>Context encoder</b>: visible pieces → vectors. <b>Target encoder</b>: full input → target vectors."],
+    ["Predict", 2400, "<b>Predictor</b>: context vectors → one predicted vector <b>ŝ</b> per hidden piece."],
+    ["Compare", 2000, "<b>Loss</b>: distance between ŝ and target <b>s</b>, in embedding space. Usually squared error."],
+    ["Update", 2600, "<b>Gradient</b> updates the predictor and context encoder. The target encoder gets none; it is an <b>EMA</b> copy."]
+  ];
+  const N = 4, S = 24, PITCH = 30, laneH = (N - 1)*PITCH + S;
+  const TOP = 44, BOT = TOP + laneH + 42;
+  const X = {tok:40, enc:96, encW:118, cv:246, pred:342, predW:118, pv:492, loss:618, lossW:172};
+  const VW = 65;                                        // vector width: 5 cells
+  const yc = (lane, i) => lane + i*PITCH + S/2;
+  const LY = (TOP + laneH + BOT) / 2;
+  const mk = (tag, at, parent) => { const e = document.createElementNS(NS, tag); for (const k in at) e.setAttribute(k, at[k]); (parent || svg).appendChild(e); return e; };
+  const txt = (s, at, parent) => { const e = mk("text", at, parent); e.textContent = s; return e; };
+
+  const defs = mk("defs", {});
+  ["ag","ae","aa"].forEach(id => {
+    const m = mk("marker", {id, viewBox:"0 0 10 10", refX:"8", refY:"5", markerWidth:"6", markerHeight:"6", orient:"auto-start-reverse"}, defs);
+    mk("path", {d:"M0 0L10 5L0 10z", class:{ag:"lg-g", ae:"lg-e", aa:"lg-a"}[id]}, m);
+  });
+  const pat = mk("pattern", {id:"jpHatch", width:"6", height:"6", patternUnits:"userSpaceOnUse", patternTransform:"rotate(45)"}, defs);
+  mk("line", {x1:"0", y1:"0", x2:"0", y2:"6", class:"hatch"}, pat);
+
+  const hd = (s, x, y) => txt(s, {x, y, "text-anchor":"middle", class:"hd"});
+  hd("visible", X.tok + S/2, TOP - 12); hd("full input", X.tok + S/2, BOT - 12);
+  hd("context vectors", X.cv + VW/2, TOP - 12); hd("predicted ŝ", X.pv + VW/2, TOP - 12); hd("targets s", X.pv + VW/2, BOT - 12);
+
+  const arrG = mk("g", {class:"arr"}), mid = lane => lane + laneH/2;
+  [[TOP, X.tok + S + 4, X.enc - 4], [TOP, X.enc + X.encW + 2, X.cv - 6], [TOP, X.cv + VW + 4, X.pred - 4], [TOP, X.pred + X.predW + 2, X.pv - 6],
+   [BOT, X.tok + S + 4, X.enc - 4], [BOT, X.enc + X.encW + 2, X.pv - 6]].forEach(([lane, a, b]) =>
+    mk("path", {d:`M${a} ${mid(lane)} H${b}`, "marker-end":"url(#aa)"}, arrG));
+  const links = mk("g", {class:"lk"});
+  const pkG = mk("g", {});
+  const pk = [...Array(10)].map(() => mk("circle", {r:"4.5", class:"pk", opacity:"0"}, pkG));
+
+  const sub = ["₁","₂","₃","₄"];
+  const tok = lane => [...Array(N)].map((_, i) => {
+    const g = mk("g", {class:"tok"}), y = lane + i*PITCH;
+    mk("rect", {x:X.tok, y, width:S, height:S, rx:"5"}, g);
+    const h = mk("rect", {x:X.tok, y, width:S, height:S, rx:"5", class:"hz"}, g);
+    return {g, h, t: txt("x" + sub[i], {x:X.tok + S/2, y:y + 16.5, "text-anchor":"middle"}, g)};
+  });
+  const tTop = tok(TOP), tBot = tok(BOT);
+
+  const box = (cls, x, y, w, h, name, subl) => {
+    const g = mk("g", {class:"box " + cls});
+    mk("rect", {x, y, width:w, height:h, rx:"12"}, g);
+    const L = name.split("\n");
+    L.forEach((l, k) => txt(l, {x:x + w/2, y:y + h/2 - 2 + (k - (L.length-1)/2)*17, "text-anchor":"middle", class:"nm"}, g));
+    subl.split("\n").forEach((l, k) => txt(l, {x:x + w/2, y:y + h/2 + 15 + (L.length-1)*8 + k*13, "text-anchor":"middle", class:"sb"}, g));
+    return g;
+  };
+  const bCtx = box("b-ctx", X.enc, TOP - 6, X.encW, laneH + 12, "Context\nencoder", "trained");
+  const bTgt = box("b-tgt", X.enc, BOT - 6, X.encW, laneH + 12, "Target\nencoder", "EMA, no gradient");
+  const bPred = box("b-pred", X.pred, TOP - 6, X.predW, laneH + 12, "Predictor", "context + positions");
+  const bLoss = mk("g", {class:"box b-loss"});
+  mk("rect", {x:X.loss, y:LY - 50, width:X.lossW, height:100, rx:"12"}, bLoss);
+  txt("Loss  D(ŝ, s)", {x:X.loss + X.lossW/2, y:LY - 26, "text-anchor":"middle", class:"nm"}, bLoss);
+  const lossV = txt("–", {x:X.loss + X.lossW/2, y:LY + 4, "text-anchor":"middle", class:"lv"}, bLoss);
+  mk("rect", {x:X.loss + 18, y:LY + 14, width:X.lossW - 36, height:7, rx:"3.5", class:"meter-bg"}, bLoss);
+  const meter = mk("rect", {x:X.loss + 18, y:LY + 14, width:0, height:7, rx:"3.5", class:"meter"}, bLoss);
+  const stepT = txt("", {x:X.loss + X.lossW/2, y:LY + 38, "text-anchor":"middle", class:"sb"}, bLoss);
+  const sg = txt("⊘ stop-gradient", {x:(X.enc + X.encW + X.pv)/2, y:mid(BOT) - 7, "text-anchor":"middle", class:"hd"});
+
+  const vec = (cls, x, lane) => [...Array(N)].map((_, i) => {
+    const g = mk("g", {class:"vec " + cls}), y = yc(lane, i) - 8;
+    const slot = mk("rect", {x:x - 3, y:y - 3, width:VW + 6, height:22, rx:"5", class:"slot"}, g);
+    const cells = [...Array(5)].map((_, k) => mk("rect", {x:x + k*13.5, y, width:11, height:16, rx:"2.5", class:"c"}, g));
+    return {g, slot, cells};
+  });
+  const vCtx = vec("v-ctx", X.cv, TOP), vPred = vec("v-pred", X.pv, TOP), vTgt = vec("v-tgt", X.pv, BOT);
+
+  const gx = X.loss + X.lossW/2, gTop = 14;
+  const grad = mk("path", {d:`M${gx} ${LY - 50} V${gTop} H${X.enc + X.encW/2} V${TOP - 10}`, class:"flow-g", "marker-end":"url(#ag)"});
+  const grad2 = mk("path", {d:`M${X.pred + X.predW/2} ${gTop} V${TOP - 10}`, class:"flow-g", "marker-end":"url(#ag)"});
+  const gLab = txt("gradient", {x:(X.pv + gx)/2 + 12, y:gTop - 4, "text-anchor":"middle", class:"lg lg-g"});
+  const ema = mk("path", {d:`M${X.enc + X.encW/2} ${TOP + laneH + 7} V${BOT - 10}`, class:"flow-e", "marker-end":"url(#ae)"});
+  const eLab = txt("EMA copy", {x:X.enc + X.encW/2 + 10, y:(TOP + laneH + BOT)/2 + 4, class:"lg lg-e"});
+  svg.setAttribute("viewBox", `0 0 ${X.loss + X.lossW + 10} ${BOT + laneH + 10}`);
+
+  // masks cycle through spans of one or two pieces
+  const MASKS = [[2], [1,2], [3], [0,1], [1], [2,3]];
+  let si = -1, mask = [], it = 0, mi = -1, loss = 1, t0 = 0, playing = !reduce, visible = true, raf = 0, cur = 0;
+  const rnd = () => .25 + Math.random()*.75;
+  function newInput(){
+    mi = (mi + 1) % MASKS.length; mask = MASKS[mi];
+    it = it >= 12 ? 1 : it + 1;
+    loss = .12 + 1.05*Math.exp(-(it - 1)/3) + (Math.random() - .5)*.06;
+    const ctx = [...Array(N)].map(() => [...Array(5)].map(rnd)), tgt = [...Array(N)].map(() => [...Array(5)].map(rnd));
+    const pred = tgt.map(r => r.map(v => Math.min(1, Math.max(.12, v + (Math.random()*2 - 1)*.7*loss))));
+    [[vCtx, ctx], [vPred, pred], [vTgt, tgt]].forEach(([V, A]) => V.forEach((v, i) => v.cells.forEach((c, k) => c.setAttribute("fill-opacity", A[i][k].toFixed(2)))));
+    links.innerHTML = "";
+    mask.forEach(i => [TOP, BOT].forEach(lane =>
+      mk("path", {d:`M${X.pv + VW + 3} ${yc(lane, i)} C${X.loss - 26} ${yc(lane, i)} ${X.loss - 34} ${LY} ${X.loss} ${LY}`}, links)));
+    stepT.textContent = `training step ${it}`;
+  }
+  const on = (e, b) => e.classList.toggle("on", b);
+  const show = (e, v) => { e.classList.toggle("hide", v === 0); e.classList.toggle("dim", v === .5); };
+  const E = x => x < .5 ? 2*x*x : 1 - Math.pow(-2*x + 2, 2)/2;
+  function render(s, p){
+    const m = i => mask.includes(i), after = (k, q) => s > k || (s === k && p >= q), masked = after(1, .25);
+    tTop.forEach((t, i) => { const h = masked && m(i); t.g.classList.toggle("mk", h); show(t.h, h ? 1 : 0); show(t.t, h ? 0 : 1); });
+    tBot.forEach((t, i) => { t.g.classList.toggle("tg", masked && m(i)); show(t.h, 0); });
+    on(bCtx, s === 2 || s === 5); on(bTgt, s === 2); on(bPred, s === 3 || s === 5); on(bLoss, s === 4 || s === 5);
+    vCtx.forEach((v, i) => { show(v.g, after(2, .62) ? 1 : 0); v.cells.forEach(c => c.style.display = m(i) ? "none" : ""); show(v.slot, m(i) ? 1 : 0); });
+    vTgt.forEach((v, i) => { const sl = masked && m(i); show(v.g, after(2, .72) ? (m(i) ? 1 : .5) : sl ? 1 : 0); show(v.slot, sl ? 1 : 0);
+      v.cells.forEach(c => c.style.opacity = after(2, .72) ? "" : 0); });
+    vPred.forEach((v, i) => { const sl = masked && m(i); show(v.g, sl ? 1 : 0); show(v.slot, sl ? 1 : 0);
+      v.cells.forEach(c => c.style.opacity = after(3, .9) ? "" : 0); });
+    show(sg, after(2, .3) ? 1 : 0);
+    show(links, after(4, 0) ? 1 : 0);
+    if (after(4, .7)){ lossV.textContent = loss.toFixed(2); meter.setAttribute("width", Math.min(1, loss/1.2)*(X.lossW - 36)); }
+    else { lossV.textContent = "–"; meter.setAttribute("width", 0); }
+    const up = s === 5; [grad, grad2, ema].forEach(e => { show(e, up ? 1 : 0); e.classList.toggle("run", up && !reduce); }); show(gLab, up ? 1 : 0); show(eLab, up ? 1 : 0);
+    const legs = [];
+    if (s === 2 && p < .7){
+      const q = E(p/.7);
+      for (let i = 0; i < N; i++){
+        if (!m(i)) legs.push(["p-ctx", X.tok + S, yc(TOP, i), X.cv + VW/2, yc(TOP, i), q]);
+        legs.push(["p-tgt", X.tok + S, yc(BOT, i), X.pv + VW/2, yc(BOT, i), q]);
+      }
+    }
+    if (s === 3 && p < .9){
+      const cy = mid(TOP), cx = X.pred + X.predW/2;
+      if (p < .45){ const q = E(p/.45); for (let i = 0; i < N; i++) if (!m(i)) legs.push(["p-ctx", X.cv + VW, yc(TOP, i), cx, cy, q]); }
+      else { const q = E((p - .45)/.45); mask.forEach(i => legs.push(["p-pred", cx, cy, X.pv + VW/2, yc(TOP, i), q])); }
+    }
+    if (s === 4 && p < .7){
+      const q = E(p/.7);
+      mask.forEach(i => { legs.push(["p-pred", X.pv + VW + 3, yc(TOP, i), X.loss + 8, LY, q]); legs.push(["p-tgt", X.pv + VW + 3, yc(BOT, i), X.loss + 8, LY, q]); });
+    }
+    pk.forEach((c, k) => {
+      const L = legs[k];
+      if (!L || reduce){ c.setAttribute("opacity", 0); return; }
+      const [cls, x0, y0, x1, y1, q] = L;
+      c.setAttribute("class", "pk " + cls); c.setAttribute("cx", x0 + (x1 - x0)*q); c.setAttribute("cy", y0 + (y1 - y0)*q);
+      c.setAttribute("opacity", q < .08 ? q/.08 : q > .92 ? (1 - q)/.08 : 1);
+    });
+    $$("#jpSteps button").forEach((b, k) => { b.classList.toggle("on", k === s); b.setAttribute("aria-selected", k === s); });
+    if (s !== si){ $("#jpCap").innerHTML = STEPS[s][2]; si = s; }
+  }
+
+  const host = $("#jpSteps");
+  STEPS.forEach(([name], k) => {
+    const b = el("button", "", `<b>${k + 1}</b>${name}`); b.setAttribute("role", "tab");
+    b.onclick = () => { setPlay(false); cur = k; render(k, 1); };
+    host.appendChild(b);
+  });
+  function loop(t){
+    if (!playing || !visible) return;
+    let p = (t - t0) / STEPS[cur][1];
+    if (p >= 1){ cur = (cur + 1) % STEPS.length; t0 = t; p = 0; if (cur === 0) newInput(); }
+    render(cur, p); raf = requestAnimationFrame(loop);
+  }
+  function setPlay(v){
+    playing = v; $("#jpPlay").textContent = v ? "Pause" : "Play";
+    cancelAnimationFrame(raf);
+    if (v){ t0 = performance.now(); raf = requestAnimationFrame(loop); }
+  }
+  $("#jpPlay").onclick = () => {
+    if (!playing && cur === STEPS.length - 1){ cur = 0; newInput(); }
+    setPlay(!playing);
+  };
+  newInput();
+  if (reduce){ cur = STEPS.length - 1; render(cur, 1); $("#jpPlay").textContent = "Play"; }
+  else render(0, 0);
+  if ("IntersectionObserver" in window) new IntersectionObserver(es => es.forEach(e => {
+    visible = e.isIntersecting;
+    if (visible && playing){ cancelAnimationFrame(raf); t0 = performance.now(); raf = requestAnimationFrame(loop); }
+  }), {threshold:.15}).observe(svg);
+})();
+
 /* ───────── progress bar, scrollspy, reveal ───────── */
 (function(){
   const bar = $("#prog"), links = $$(".nav nav a"), secs = links.map(a => $(a.getAttribute("href"))).filter(Boolean);

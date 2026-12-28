@@ -110,8 +110,18 @@ GPU-giờ mỗi seed (throughput đo ở `runs/full_metric_10M`):
 | Naive T-JEPA | ≈ 4.4 | 10 epoch |
 | **Tổng mỗi seed** | **≈ 167** (tối đa ≈ 195 nếu VICReg và Barlow không diverge) | |
 
-**Hai seed: khoảng 335 GPU-giờ** (tối đa khoảng 390), cộng vài GPU-giờ cho đánh giá và paired test. Thời gian thực: khoảng
-**3.5 ngày** với 4 GPU, khoảng **2 ngày** với 8 GPU.
+**Hai seed: khoảng 335 GPU-giờ** (tối đa khoảng 390), cộng vài GPU-giờ cho đánh giá và paired test. Throughput đo trên GPU
+95 GB của croissant (BERT vừa micro-batch 1024; Energy và VICReg cần 2 micro-batch), nên áp dụng cho GPU 96 GB.
+
+Thời gian thực (mô phỏng hàng đợi, thứ tự mặc định: BERT, rồi Energy β1.5, rồi phần còn lại):
+
+| GPU | Tổng | BERT seed 1, 2 xong | Energy β1.5 seed 1, 2 xong (đủ để ra kết cục A/B/C) |
+|---|---:|---:|---:|
+| 2 × 96 GB | **khoảng 7 ngày** (171 giờ; tối đa 8.3 ngày nếu VICReg và Barlow không diverge) | khoảng 10 giờ | khoảng 2 ngày (48 giờ) |
+| 4 GPU | khoảng 3.5 ngày | khoảng 10 giờ | khoảng 2 ngày |
+| 8 GPU | khoảng 2 ngày | | |
+
+Cộng thêm vài giờ cho paired test ở cuối (5 head seed × 22 arm, một GPU).
 
 **Theo giai đoạn** (nếu GPU hạn chế; kết cục A/B/C chỉ cần giai đoạn 1):
 1. **Giai đoạn 1, cặp quyết định:** `ARMS="energy_topk_K16b15_seed1 energy_topk_K16b15_seed2 bert_mlm_seed1 bert_mlm_seed2"`,
@@ -182,6 +192,10 @@ Mỗi ô là `mean\std{sd}`, với macro `\newcommand{\std}[1]{{\scriptsize$\,\p
 bảng còn ngắn hơn khoảng 36pt, nên main text không dài thêm. Mục 7 của report sinh sẵn các hàng theo bố cục này.
 
 ### Sửa số liệu thống nhất trên toàn bài (nếu A hoặc B)
+
+**Quyết định của tác giả (2026-12-27):** main text báo cáo số của 3 seed (mean ± sd) cho nhất quán với kết quả chính; các
+phân tích ở appendix chạy trên arm 10M ghi rõ là chạy trên **seed 0**. Chỉ áp dụng **sau khi có kết quả 3 seed**; trước đó
+giữ bài nguyên như hiện tại.
 
 Khi báo cáo mean, mọi con số seed 0 của `tab:main` được trích ở chỗ khác đều phải đổi. Hiện có khoảng 8 file `.tex` trích
 các số này (GLUE avg 62.8, 67.0, 67.1, 66.3, 64.7, 63.0; Δ +4.2; SQuAD 17.6, 16.4, 12.3; POS 95.8, 94.6; …), cộng README và

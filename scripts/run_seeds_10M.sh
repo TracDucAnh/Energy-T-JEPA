@@ -35,8 +35,9 @@ NUM_TRAIN_SENTENCES=${NUM_TRAIN_SENTENCES:-10000000}
 EPOCHS=${EPOCHS:-30}
 EVAL_EVERY=${EVAL_EVERY:-10}
 SEEDS=${SEEDS:-"1 2"}
-# the models of tab:main, longest first (GPU-hours per seed at 10M: 10M_SEEDS.md, section 2)
-MODELS=${MODELS:-"energy_topk_K16b15 energy_topk_K16b12 bootbert mse_topk electra d2v spanbert bert_mlm \
+# the models of tab:main (GPU-hours per seed at 10M: 10M_SEEDS.md, section 2): BERT first (≈ 10 h, the early read
+# on its cone), then the headline Energy T-JEPA, then the rest longest first; on 2 GPUs the total time is the same
+MODELS=${MODELS:-"bert_mlm energy_topk_K16b15 energy_topk_K16b12 bootbert mse_topk electra d2v spanbert \
 vicreg naive_tjepa barlow_twins"}
 NAIVE_REPORT_EPOCH=10
 DEFAULT_ARMS=""
