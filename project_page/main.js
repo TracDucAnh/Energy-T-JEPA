@@ -804,6 +804,184 @@ for each image:
   }), {threshold:.15}).observe(svg);
 })();
 
+/* ───────── method tabs ───────── */
+(function(){
+  const tabs = $$(".mtabs button"); if (!tabs.length) return;
+  tabs.forEach(b => b.onclick = () => {
+    tabs.forEach(x => { x.classList.toggle("on", x === b); x.setAttribute("aria-selected", x === b); });
+    $$(".mpane").forEach(p => p.classList.toggle("on", p.id === b.dataset.tab));
+  });
+})();
+
+/* ───────── Energy T-JEPA architecture, animated ───────── */
+(function(){
+  const svg = $("#arSvg"); if (!svg) return;
+  const NS = "http://www.w3.org/2000/svg";
+  const STEPS = [
+    ["Mask", 1300, "Hide a span with <b>[MASK]</b>."],
+    ["Encode", 1900, "<b>Context encoder</b> (BERT-base, 12 layers) reads the masked sentence."],
+    ["Noise", 1700, "Draw <b>K</b> noise vectors <b>ε ~ N(0, I)</b>, one per sample."],
+    ["Predict", 2200, "<b>Predictor</b> (4 layers) turns context + ε into <b>K samples</b> per masked token."],
+    ["Target", 2300, "<b>EMA target encoder</b> reads the full sentence. <b>z*</b> = mean of its top-8 layer-normed layers, no gradient."],
+    ["Score", 3200, "<b>Energy score</b>: pull samples to z*, push them apart. Over training they cover the plausible words, not their centroid."],
+    ["EMA", 1700, "Target encoder weights follow the context encoder by <b>EMA</b>."]
+  ];
+  const W = ["The","cat","sat","on","the","mat"], MASK = [2,3], N = 6, TW = 62, TH = 20, TP = 23;
+  const TT = 52, TB = 262;                                   // token columns, top and bottom
+  const tyc = (y0, i) => y0 + i*TP + TH/2;
+  const mk = (tag, at, parent) => { const e = document.createElementNS(NS, tag); for (const k in at) e.setAttribute(k, at[k]); (parent || svg).appendChild(e); return e; };
+  const txt = (s, at, parent) => { const e = mk("text", at, parent); e.textContent = s; return e; };
+  const show = (e, v) => { e.classList.toggle("hide", v === 0); e.classList.toggle("dim", v === .5); };
+  const E = x => x < .5 ? 2*x*x : 1 - Math.pow(-2*x + 2, 2)/2;
+
+  const defs = mk("defs", {});
+  ["bg","be","ba"].forEach(id => {
+    const m = mk("marker", {id, viewBox:"0 0 10 10", refX:"8", refY:"5", markerWidth:"6", markerHeight:"6", orient:"auto-start-reverse"}, defs);
+    mk("path", {d:"M0 0L10 5L0 10z", class:{bg:"lg-g", be:"lg-e", ba:"lg-a"}[id]}, m);
+  });
+  const hd = (s, x, y, a) => txt(s, {x, y, "text-anchor":a || "middle", class:"hd"});
+  hd("masked input", 41, TT - 10); hd("full input", 41, TB - 10);
+
+  // arrows
+  const arrG = mk("g", {class:"arr"});
+  const arrow = d => mk("path", {d, "marker-end":"url(#ba)"}, arrG);
+  arrow(`M74 115 H89`); arrow(`M262 115 H305`); arrow(`M466 115 H497`); arrow(`M74 325 H89`);
+  arrow(`M262 325 H293`); arrow(`M436 325 H457`); arrow(`M530 325 H557`); arrow(`M590 173 V207`);
+  txt("sg", {x:543, y:318, "text-anchor":"middle", class:"lg lg-e"});
+
+  const pkG = mk("g", {});
+  const pk = [...Array(10)].map(() => mk("circle", {r:"4.5", class:"pk", opacity:"0"}, pkG));
+
+  // tokens
+  const tok = y0 => W.map((w, i) => {
+    const g = mk("g", {class:"tok"}), y = y0 + i*TP;
+    mk("rect", {x:10, y, width:TW, height:TH, rx:"4"}, g);
+    return {g, t: txt(w, {x:41, y:y + 14.5, "text-anchor":"middle"}, g)};
+  });
+  const tTop = tok(TT), tBot = tok(TB);
+
+  // boxes
+  const box = (cls, x, y, w, h, name) => {
+    const g = mk("g", {class:"box " + cls});
+    mk("rect", {x, y, width:w, height:h, rx:"12"}, g);
+    txt(name, {x:x + w/2, y:y + 19, "text-anchor":"middle", class:"nm"}, g);
+    return g;
+  };
+  const bars = (x0, y0, h, n, step, w, g, cls) => [...Array(n)].map((_, k) => mk("rect", {x:x0 + k*step, y:y0, width:w, height:h, rx:"2", class:"bar " + cls(k)}, g));
+  const bCtx = box("b-ctx", 92, 40, 170, 150, "Context encoder");
+  const ctxBars = bars(109, 62, 116, 12, 12, 8, bCtx, () => "lc");
+  const bTgt = box("b-tgt", 92, 250, 170, 150, "Target encoder (EMA)");
+  const tgtBars = bars(109, 272, 116, 12, 12, 8, bTgt, k => k >= 4 ? "lt top" : "lt");
+  const bPred = box("b-pred", 296, 40, 170, 150, "Predictor");
+  const predBars = [mk("rect", {x:308, y:68, width:10, height:112, rx:"2", class:"bar lp"}, bPred),
+    ...bars(360, 68, 112, 4, 16, 10, bPred, () => "lp"), mk("rect", {x:432, y:68, width:10, height:112, rx:"2", class:"bar lp"}, bPred)];
+  const plus = mk("g", {class:"plus"}, bPred);
+  mk("circle", {cx:338, cy:124, r:"10"}, plus); txt("+", {x:338, y:129, "text-anchor":"middle"}, plus);
+  const bEps = box("b-eps", 288, 204, 100, 28, ""); txt("ε ~ N(0, I)", {x:338, y:223, "text-anchor":"middle", class:"sb2"}, bEps);
+  mk("path", {d:"M338 204 V137", class:"arr-top", "marker-end":"url(#ba)"});
+  const bAvg = mk("g", {class:"box b-tgt"});
+  mk("rect", {x:296, y:300, width:140, height:50, rx:"10"}, bAvg);
+  txt("mean of top-8", {x:366, y:321, "text-anchor":"middle", class:"sb2"}, bAvg);
+  txt("LN layers, then LN", {x:366, y:337, "text-anchor":"middle", class:"sb2"}, bAvg);
+  const zbox = mk("g", {class:"zbox"});
+  mk("rect", {x:460, y:306, width:70, height:38, rx:"10"}, zbox); txt("z*", {x:495, y:331, "text-anchor":"middle", class:"nm"}, zbox);
+
+  // K samples stack
+  const cards = [0,1,2,3].map(k => {
+    const g = mk("g", {class:"scard"});
+    mk("rect", {x:500 + k*7, y:78 + k*7, width:100, height:66, rx:"9"}, g);
+    return g;
+  });
+  txt("K samples", {x:571, y:120, "text-anchor":"middle", class:"nm"}, cards[3]);
+  txt("ẑ₁ … ẑₖ", {x:571, y:137, "text-anchor":"middle", class:"sb2"}, cards[3]);
+
+  // energy-score panel
+  const bES = box("b-loss", 560, 210, 330, 190, "Energy score");
+  const sub2 = txt("attract to z*, repel each other", {x:725, y:247, "text-anchor":"middle", class:"sb2"}, bES);
+  const MODES = [["sat", 650, 305, true], ["lay", 815, 292], ["rested", 735, 375]];
+  const cen = {x:(650 + 815 + 735)/3, y:(305 + 292 + 375)/3};
+  MODES.forEach(([w, x, y, isT]) => {
+    mk("circle", {cx:x, cy:y, r:isT ? 7 : 5, class:isT ? "mode tgt" : "mode"}, bES);
+    txt(isT ? w + " = z*" : w, {x:x + 13, y:y + 4, class:"sb2"}, bES);
+  });
+  const cx0 = mk("path", {d:`M${cen.x-5} ${cen.y-5}l10 10m0 -10l-10 10`, class:"cen"}, bES);
+  txt("centroid", {x:cen.x + 9, y:cen.y + 4, class:"sb2 cen-l"}, bES);
+  const seed = [[-.6,.5],[.7,-.4],[.2,.8],[-.8,-.3],[.5,.6],[-.3,-.9]];
+  const ESD = seed.map(([a, b], k) => {
+    const [_, mx, my] = MODES[k % 3];
+    return {sx: cen.x + a*7, sy: cen.y + b*7, ex: mx - 6 - Math.abs(a)*12, ey: my + b*12, c: mk("circle", {r:"5", class:"esd"}, bES),
+      l: mk("line", {class:"att"}, bES)};
+  });
+
+  // EMA arrow
+  const ema = mk("path", {d:"M177 191 V247", class:"flow-e", "marker-end":"url(#be)"});
+  const eLab = txt("EMA", {x:186, y:224, class:"lg lg-e"});
+
+  let si = -1, t0 = 0, playing = !reduce, visible = true, raf = 0, cur = 0;
+  function render(s, p){
+    const after = (k, q) => s > k || (s === k && p >= q), m = i => MASK.includes(i);
+    tTop.forEach((t, i) => { const h = after(0, .3) && m(i); t.g.classList.toggle("mk", h); t.t.textContent = h ? "[MASK]" : W[i]; });
+    tBot.forEach((t, i) => t.g.classList.toggle("tg", after(0, .3) && m(i)));
+    bCtx.classList.toggle("on", s === 1); bPred.classList.toggle("on", s === 2 || s === 3); bTgt.classList.toggle("on", s === 4 || s === 6);
+    bAvg.classList.toggle("on", s === 4); bEps.classList.toggle("on", s === 2); bES.classList.toggle("on", s === 5);
+    ctxBars.forEach((b, k) => b.classList.toggle("on", s === 1 && p*1.15 > k/12));
+    tgtBars.forEach((b, k) => b.classList.toggle("on", (s === 4 && p*1.6 > k/12) || s === 6));
+    predBars.forEach((b, k) => b.classList.toggle("on", s === 3 && p*1.3 > k/6));
+    plus.classList.toggle("on", s === 2 || s === 3);
+    cards.forEach((c, k) => show(c, after(3, .2 + k*.18) ? 1 : 0));
+    show(zbox, after(4, .85) ? 1 : 0);
+    // energy-score dots: start at the centroid, spread over the plausible words
+    const q = s === 5 ? E(Math.min(1, Math.max(0, (p - .3)/.6))) : after(5, 1) ? 1 : 0, vis = after(5, .25);
+    ESD.forEach(d => {
+      const x = d.sx + (d.ex - d.sx)*q, y = d.sy + (d.ey - d.sy)*q;
+      d.c.setAttribute("cx", x); d.c.setAttribute("cy", y); show(d.c, vis ? 1 : 0);
+      d.l.setAttribute("x1", x); d.l.setAttribute("y1", y); d.l.setAttribute("x2", MODES[0][1]); d.l.setAttribute("y2", MODES[0][2]);
+      show(d.l, s === 5 && p > .3 && p < .75 ? 1 : 0);
+    });
+    show(ema, s === 6 ? 1 : 0); ema.classList.toggle("run", s === 6 && !reduce); show(eLab, s === 6 ? 1 : 0);
+    const legs = [];
+    if (s === 1 && p < .75){ const e = E(p/.75); W.forEach((_, i) => { if (!m(i)) legs.push(["p-ctx", 72, tyc(TT, i), 177, 120, e]); }); }
+    if (s === 2 && p < .9){ for (let k = 0; k < 4; k++){ const e = (p - k*.15)/.4; if (e > 0 && e < 1) legs.push(["p-eps", 338, 218, 338, 124, E(e)]); } }
+    if (s === 3 && p < .5){ const e = E(p/.5); legs.push(["p-ctx", 262, 115, 338, 124, e]); }
+    if (s === 3 && p >= .3 && p < .9){ for (let k = 0; k < 4; k++){ const e = (p - .3 - k*.08)/.35; if (e > 0 && e < 1) legs.push(["p-pred", 442, 124, 540 + k*7, 110 + k*7, E(e)]); } }
+    if (s === 4 && p < .5){ const e = E(p/.5); W.forEach((_, i) => legs.push(["p-tgt", 72, tyc(TB, i), 177, 330, e])); }
+    if (s === 4 && p >= .45 && p < .9){ const e = E((p - .45)/.45); legs.push(["p-tgt", 262, 325, 366, 325, e]); legs.push(["p-tgt", 366, 325, 495, 325, Math.max(0, (e - .5)*2)]); }
+    if (s === 5 && p < .3){ const e = E(p/.3); legs.push(["p-pred", 590, 172, cen.x, cen.y, e]); legs.push(["p-tgt", 530, 325, MODES[0][1], MODES[0][2], e]); }
+    pk.forEach((c, k) => {
+      const L = legs[k];
+      if (!L || reduce){ c.setAttribute("opacity", 0); return; }
+      const [cls, x0, y0, x1, y1, e] = L;
+      c.setAttribute("class", "pk " + cls); c.setAttribute("cx", x0 + (x1 - x0)*e); c.setAttribute("cy", y0 + (y1 - y0)*e);
+      c.setAttribute("opacity", e < .08 ? e/.08 : e > .92 ? (1 - e)/.08 : 1);
+    });
+    $$("#arSteps button").forEach((b, k) => { b.classList.toggle("on", k === s); b.setAttribute("aria-selected", k === s); });
+    if (s !== si){ $("#arCap").innerHTML = STEPS[s][2]; si = s; }
+  }
+  const host = $("#arSteps");
+  STEPS.forEach(([name], k) => {
+    const b = el("button", "", `<b>${k + 1}</b>${name}`); b.setAttribute("role", "tab");
+    b.onclick = () => { setPlay(false); cur = k; render(k, 1); };
+    host.appendChild(b);
+  });
+  function loop(t){
+    if (!playing || !visible) return;
+    let p = (t - t0) / STEPS[cur][1];
+    if (p >= 1){ cur = (cur + 1) % STEPS.length; t0 = t; p = 0; }
+    render(cur, p); raf = requestAnimationFrame(loop);
+  }
+  function setPlay(v){
+    playing = v; $("#arPlay").textContent = v ? "Pause" : "Play";
+    cancelAnimationFrame(raf);
+    if (v){ t0 = performance.now(); raf = requestAnimationFrame(loop); }
+  }
+  $("#arPlay").onclick = () => { if (!playing && cur === STEPS.length - 1) cur = 0; setPlay(!playing); };
+  if (reduce){ cur = 5; render(5, 1); $("#arPlay").textContent = "Play"; } else render(0, 0);
+  if ("IntersectionObserver" in window) new IntersectionObserver(es => es.forEach(e => {
+    visible = e.isIntersecting;
+    if (visible && playing){ cancelAnimationFrame(raf); t0 = performance.now(); raf = requestAnimationFrame(loop); }
+  }), {threshold:.15}).observe(svg);
+})();
+
 /* ───────── progress bar, scrollspy, reveal ───────── */
 (function(){
   const bar = $("#prog"), links = $$(".nav nav a"), secs = links.map(a => $(a.getAttribute("href"))).filter(Boolean);

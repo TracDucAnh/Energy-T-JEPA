@@ -64,7 +64,7 @@
     It is used for images (I-JEPA), video (V-JEPA) and text (T-JEPA).</p>
 
     <div class="jp">
-      <div class="jp-fig"><svg id="jpSvg" viewBox="0 0 800 330" role="img"
+      <div class="jp-fig"><svg id="jpSvg" class="jpsvg" viewBox="0 0 800 330" role="img"
         aria-label="JEPA training step: hide some pieces of the input, encode the visible pieces with the context encoder and the full input with the target encoder, predict the vectors of the hidden pieces, compare them with the targets, update by gradient and EMA"></svg></div>
       <div class="jp-side">
         <div class="jp-steps" id="jpSteps" role="tablist" aria-label="Steps of one JEPA training step"></div>
@@ -520,21 +520,35 @@
     <p class="lead">Three parts on a shared BERT-base backbone. Energy T-JEPA changes exactly two things relative to a standard T-JEPA: the
     <strong>loss</strong> and a <strong>latent noise input</strong>.</p>
 
+    <div class="seg mtabs" role="tablist" aria-label="Architecture view">
+      <button class="on" data-tab="m-anim" role="tab" aria-selected="true">Animation</button>
+      <button data-tab="m-fig" role="tab" aria-selected="false">Official figure</button>
+    </div>
+    <div class="mpane on" id="m-anim">
+      <div class="jp">
+        <div class="jp-fig"><svg id="arSvg" class="jpsvg" viewBox="0 0 900 410" role="img"
+          aria-label="Energy T-JEPA training step: mask a span, encode it, draw K noise vectors, predict K samples, build the EMA target from the top layers, score the samples with the energy score, update the target encoder by EMA"></svg></div>
+        <div class="jp-side">
+          <div class="jp-steps" id="arSteps" role="tablist" aria-label="Steps of one Energy T-JEPA training step"></div>
+          <p class="jp-cap" id="arCap" aria-live="polite"></p>
+          <button class="btn" id="arPlay">Pause</button>
+        </div>
+      </div>
+    </div>
+    <div class="mpane" id="m-fig">
+      <figure class="fig">
+      <img src="static/architecture.png" alt="Energy T-JEPA architecture" loading="lazy">
+      <figcaption>The energy score attracts the samples to the target z* and repels them from each other, whereas squared error returns the centroid of the plausible completions (bottom right). T-JEPA MSE top-k draws no noise and predicts one point.</figcaption>
+    </figure>
+
+    </div>
+
     <ol class="flow" id="flow">
       <li><span class="n">1</span><h4>Context encoder</h4><p>BERT-base reads the sentence with target spans replaced by <code>[MASK]</code>.</p></li>
       <li><span class="n">2</span><h4>Noisy predictor</h4><p>A narrow 4-layer transformer (width 384) adds ε ~ N(0, I) and predicts the target at masked positions. K draws give K samples.</p></li>
       <li><span class="n">3</span><h4>EMA target</h4><p>The teacher (τ 0.996→1, stop-gradient) reads the full sentence. Target = mean of its top-8 layer-normed layers.</p></li>
       <li><span class="n">4</span><h4>Energy score</h4><p>Attract samples to the target, repel them from each other. At β = 2 it reduces to squared error of the sample mean.</p></li>
     </ol>
-
-    <figure class="hero-fig">
-      <img src="static/banner.png" alt="Energy T-JEPA: predict the distribution of what is missing, not its centroid" loading="lazy">
-    </figure>
-
-    <figure class="fig">
-      <img src="static/architecture.png" alt="Energy T-JEPA architecture" loading="lazy">
-      <figcaption>The energy score attracts the samples to the target z* and repels them from each other, whereas squared error returns the centroid of the plausible completions (bottom right). T-JEPA MSE top-k draws no noise and predicts one point.</figcaption>
-    </figure>
 
     <div class="eq">
       <div class="eq-l">Energy score, K samples ŷ<sub>k</sub> against target z*</div>
